@@ -297,4 +297,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["rag"]:
         from hardware_rag.cli import main as rag_main
         raise SystemExit(rag_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["agent"]:
+        from hardware_agent.cli import main as agent_main
+        raise SystemExit(agent_main(sys.argv[2:]))
     main()

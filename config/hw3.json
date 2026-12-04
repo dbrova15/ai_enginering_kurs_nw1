@@ -1,0 +1,12 @@
+{
+  "dataset_id": "febea968ce7a3cc516f289f6c8776f296d70076dbcaed028c3966b545ec1f5d4",
+  "manifest_sha256": "db0c8c2758113125b162c3f505b44a7bda25e45a4eb53a04f69087e2da110bde",
+  "allowed_sources": [
+    "DS-ESP32", "DS-ESP32-S3", "DS-ESP8266", "DS-STM32F103C8", "DS-STM32F103VD",
+    "HR-0001", "HR-0038", "HR-0055", "HR-0056", "HR-0068", "HR-0099", "HR-0109",
+    "HR-0148", "HR-0164", "HR-0164-links", "HR-0174", "HR-0175", "HR-0179",
+    "HR-0187", "HR-0191", "HR-0200", "HR-0204", "HR-0207", "HR-0212", "HR-0213",
+    "HR-0214", "HR-0217", "HR-0218", "HR-0221", "HR-0227", "HR-0228", "HR-0238",
+    "HR-0243", "HR-0244", "HR-0245", "HR-0253", "HR-0254"
+  ]
+}
