@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-02",
+  "purpose": "Перевірити контракт tool calling на локальному інструменті читання синтетичного значення.",
+  "dataset_id": "febea968ce7a3cc516f289f6c8776f296d70076dbcaed028c3966b545ec1f5d4",
+  "dataset_manifest_sha256": "db0c8c2758113125b162c3f505b44a7bda25e45a4eb53a04f69087e2da110bde",
+  "hw2_index_id": "7bdd5e70877da85f634597f16bbf0553b45b940d9ee6f1f7b282dfa0dcaa8e51",
+  "provider": "ollama",
+  "endpoint": "http://127.0.0.1:11434/v1",
+  "requested_model": "qwen3:8b",
+  "api_cost_usd": 0,
+  "attempts": [
+    {
+      "status": "timeout",
+      "stage": "tool_call",
+      "timeout_seconds": 40,
+      "max_tokens": 192,
+      "usage": null
+    },
+    {
+      "status": "passed",
+      "actual_model": "qwen3:8b",
+      "temperature": 0,
+      "timeout_seconds": 55,
+      "max_tokens": 128,
+      "model_tool_call": {
+        "name": "lookup_sample",
+        "id": "call_1f2u3fsf",
+        "arguments": {"sample_id": "sample-01"},
+        "finish_reason": "tool_calls",
+        "seconds": 10.937,
+        "prompt_tokens": 164,
+        "completion_tokens": 102
+      },
+      "tool_result": {
+        "tool_call_id": "call_1f2u3fsf",
+        "value": "Indigo-719"
+      },
+      "final_response": {
+        "text": "The lookup for sample-01 returns: Indigo-719",
+        "finish_reason": "stop",
+        "seconds": 1.5,
+        "prompt_tokens": 209,
+        "completion_tokens": 118
+      }
+    }
+  ]
+}
