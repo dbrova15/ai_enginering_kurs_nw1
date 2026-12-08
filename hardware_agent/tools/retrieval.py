@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from hardware_agent.corpus import Profile
-from hardware_agent.tools.contracts import Evidence, SearchArgs, SearchResult
+from hardware_agent.tools.contracts import Evidence, SearchArgs, SearchResult, SearchTimings
 from hardware_rag.artifacts import digest, read_json, write_json
 from hardware_rag.config import ROOT, load_config
 from hardware_rag.retrieval.embeddings import Embedder
@@ -64,9 +64,11 @@ def retrieval(profile: Profile):
         client.close()
 
 
-def search(profile: Profile, retriever: Retriever, args: SearchArgs) -> SearchResult:
-    """Перевіряє дозволене походження і повертає вузькі уривки моделі."""
-    found = retriever.search(args.query, args.language, args.document_format)
+def search(profile: Profile, retriever: Retriever, args: SearchArgs, *, measured: bool = False) -> SearchResult:
+    """Повертає дозволені уривки й за запитом вимірює етапи пошуку."""
+    timing = {} if measured else None
+    found = (retriever.search(args.query, args.language, args.document_format, timing=timing) if measured
+             else retriever.search(args.query, args.language, args.document_format))
     hits = []
     for item in found:
         chunk = item["chunk"]
@@ -81,4 +83,4 @@ def search(profile: Profile, retriever: Retriever, args: SearchArgs) -> SearchRe
                              text=profile.mask(chunk.text), source=card,
                              page_start=chunk.page_start if has_pages else None,
                              page_end=chunk.page_end if has_pages else None))
-    return SearchResult(hits=hits)
+    return SearchResult(hits=hits, timings=SearchTimings.model_validate(timing) if measured else None)

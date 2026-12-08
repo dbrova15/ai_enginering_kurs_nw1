@@ -1,11 +1,14 @@
 """Адаптер локального Chat Completions із нативними tool calls."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from time import monotonic
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, DefaultAsyncHttpxClient
+from pydantic import ValidationError
 
 from hardware_agent.limits import ContractFailure, TemporaryFailure
+from hardware_agent.model_stream import StreamingReply
 
 
 @dataclass(frozen=True)
@@ -35,15 +38,19 @@ class Decision:
     dropped_calls: int = 0
     finish_reason: str | None = None
     retryable: bool = False
+    ttft_ms: float | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class LocalModel:
     """Виконує одну асинхронну спробу Ollama з вимкненим SDK retry."""
 
-    def __init__(self, model: str, port: int):
-        """Підключається виключно до локального Ollama без API-ключа."""
+    def __init__(self, model: str, port: int, *, host: str = "127.0.0.1", streaming: bool = False):
+        """Підключається до довіреної адреси Ollama та опційно збирає потік."""
         self.name = model
-        self.client = AsyncOpenAI(base_url=f"http://127.0.0.1:{port}/v1", api_key="ollama", max_retries=0,
+        self.streaming = streaming
+        self.client = AsyncOpenAI(base_url=f"http://{host}:{port}/v1", api_key="ollama", max_retries=0,
                                   http_client=DefaultAsyncHttpxClient(trust_env=False))
 
     async def close(self) -> None:
@@ -52,18 +59,43 @@ class LocalModel:
 
     async def decide(self, messages: list[dict], tools: list[dict], timeout: float, max_tokens: int) -> Decision:
         """Розрізняє придатне рішення, порожню відповідь і обрив провайдера."""
+        request = dict(model=self.name, messages=messages, tools=tools,
+                       temperature=0, max_tokens=max_tokens, reasoning_effort="none", timeout=timeout)
+        ttft = None
         try:
-            response = await self.client.chat.completions.create(
-                model=self.name, messages=messages, tools=tools,
-                temperature=0, max_tokens=max_tokens, reasoning_effort="none", timeout=timeout)
+            if self.streaming:
+                response, ttft = await self._stream(request)
+            else:
+                response = await self.client.chat.completions.create(**request)
         except APITimeoutError:
             raise TemporaryFailure("timeout") from None
         except APIStatusError as error:
-            if error.status_code in (429, 503):
+            if error.status_code in (429, 503) or self.streaming and 500 <= error.status_code <= 599:
                 raise TemporaryFailure(str(error.status_code)) from None
             raise ContractFailure("model_http_error") from None
         except APIConnectionError:
+            if self.streaming:
+                raise TemporaryFailure("model_unreachable") from None
             raise ContractFailure("model_unreachable") from None
+        except ValidationError:
+            raise ContractFailure("model_protocol_error") from None
+        return replace(self._decision(response), ttft_ms=ttft,
+                       input_tokens=getattr(response.usage, "prompt_tokens", None),
+                       output_tokens=getattr(response.usage, "completion_tokens", None))
+
+    async def _stream(self, request: dict):
+        """Вимірює час до першого тексту чи аргументу й збирає типізовану відповідь."""
+        result = StreamingReply(self.name, monotonic())
+        stream = await self.client.chat.completions.create(**request, stream=True,
+                                                           stream_options={"include_usage": True})
+        async with stream:
+            async for chunk in stream:
+                result.add(chunk)
+        return result.finish(), result.ttft_ms
+
+    @staticmethod
+    def _decision(response) -> Decision:
+        """Перетворює повну відповідь на один нативний виклик, текст або код збою."""
         usage = response.usage.total_tokens if response.usage else None
         choice = response.choices[0] if response.choices else None
         if choice is None:

@@ -1,6 +1,7 @@
 """BM25, vector і RRF над одним набором чанків з однаковими фільтрами."""
 
 import re
+from time import monotonic
 from .index import COLLECTION
 
 # Unicode-слова й технічні сполуки: ESP32-S3, USB-C, 3.3 не розпадаються.
@@ -79,19 +80,23 @@ class Retriever:
         self.tokens, self.config, self.reranker = tokens, config, reranker
         self.by_id = {c.chunk_id: c for c in chunks}
 
-    def search(self, question: str, language=None, document_format=None, mode=None) -> list[dict]:
+    def search(self, question: str, language=None, document_format=None, mode=None, *, timing: dict | None = None) -> list[dict]:
         """Повертає top-k після vector/RRF/rerank, не послаблюючи фільтри.
 
         Порожня дозволена підмножина повертає []; неправильний mode чи
         відсутній reranker для hybrid+rerank — явна помилка, не fallback.
+        Якщо передано timing, заповнює тривалості й лічильники етапів.
         """
         from qdrant_client import models
+        started = monotonic()
         mode = mode or self.config.retrieval
         if mode not in ("vector", "hybrid", "hybrid+rerank"):
             raise ValueError("Невідома retrieval-конфігурація")
         query = self.tokens.query(question, self.config.query_cap)
         subset = [c for c in self.chunks if allowed(c, language, document_format)]
         if not subset:
+            if timing is not None:
+                timing["search_ms"] = (monotonic() - started) * 1000
             return []
         conditions = []
         if language:
@@ -104,12 +109,20 @@ class Retriever:
         vector = [{"chunk": self.by_id[p.payload["chunk_id"]], "score": float(p.score)} for p in points]
         if any(not allowed(h["chunk"], language, document_format) for h in vector):
             raise ValueError("Індекс порушив metadata-фільтр")
+        if timing is not None:
+            timing.update(search_ms=(monotonic() - started) * 1000, embedding_calls=1)
         if mode == "vector":
             return vector[:self.config.k]
         candidates = rrf([vector, bm25_search(subset, question, self.config.candidates)],
                          self.config.candidates, self.config.rrf_constant)
+        if timing is not None:
+            timing["search_ms"] = (monotonic() - started) * 1000
         if mode == "hybrid":
             return candidates[:self.config.k]
         if self.reranker is None:
             raise ValueError("Reranker не підготовлено; fallback заборонено")
-        return self.reranker.rank(question, candidates, self.config.k)
+        rerank_started = monotonic()
+        result = self.reranker.rank(question, candidates, self.config.k)
+        if timing is not None:
+            timing.update(rerank_ms=(monotonic() - rerank_started) * 1000, rerank_candidates=len(candidates))
+        return result

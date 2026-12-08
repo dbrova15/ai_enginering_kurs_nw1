@@ -13,8 +13,8 @@ POLL_SECONDS = 0.01
 SHUTDOWN_SECONDS = 0.2
 
 
-def _serve(pipe, config_path: Path, evaluation: bool, simulated_delay: float) -> None:
-    """Відкриває індекс у дочірньому процесі й повертає лише вузький результат."""
+def _serve(pipe, config_path: Path, evaluation: bool, simulated_delay: float, measured: bool) -> None:
+    """Повертає вузькі докази та опційні виміри з дочірнього процесу."""
     try:
         from .retrieval import retrieval, search
         if simulated_delay:
@@ -23,8 +23,8 @@ def _serve(pipe, config_path: Path, evaluation: bool, simulated_delay: float) ->
         with retrieval(profile) as retriever:
             while (payload := pipe.recv()) is not None:
                 try:
-                    result = search(profile, retriever, SearchArgs.model_validate(payload))
-                    pipe.send(("ok", result.model_dump()))
+                    result = search(profile, retriever, SearchArgs.model_validate(payload), measured=measured)
+                    pipe.send(("ok", result.model_dump(exclude={"timings"} if not measured else None)))
                 except ValueError:
                     pipe.send(("error", "retrieval_rejected"))
                 except Exception:
@@ -43,10 +43,11 @@ def _serve(pipe, config_path: Path, evaluation: bool, simulated_delay: float) ->
 class SearchWorker:
     """Ліниво утримує один retrieval-процес і гарантує його збирання."""
 
-    def __init__(self, config_path: Path, evaluation: bool = False, simulated_delay: float = 0):
-        """Зберігає локальний профіль, а сценарний delay приймає лише від harness."""
+    def __init__(self, config_path: Path, evaluation: bool = False, simulated_delay: float = 0, *, measured: bool = False):
+        """Зберігає локальний профіль і стан увімкнення вимірювань."""
         self.config_path, self.evaluation = config_path, evaluation
         self.simulated_delay = simulated_delay
+        self.measured = measured
         self.process = self.pipe = None
         self.reaped = 0
 
@@ -55,7 +56,7 @@ class SearchWorker:
         context = get_context("spawn")
         client, worker = context.Pipe()
         process = context.Process(target=_serve,
-                                  args=(worker, self.config_path, self.evaluation, self.simulated_delay),
+                                  args=(worker, self.config_path, self.evaluation, self.simulated_delay, self.measured),
                                   daemon=True)
         try:
             process.start()
@@ -68,9 +69,9 @@ class SearchWorker:
 
     async def request(self, args: SearchArgs) -> dict:
         """Очікує відповідь асинхронно і відкидає її при скасуванні."""
-        if self.process is None:
-            self._start()
         try:
+            if self.process is None:
+                await self._start_async()
             self.pipe.send(args.model_dump())
             while not self.pipe.poll():
                 if not self.process.is_alive():
@@ -78,14 +79,23 @@ class SearchWorker:
                 await asyncio.sleep(POLL_SECONDS)
             status, value = self.pipe.recv()
         except asyncio.CancelledError:
-            self.close(force=True)
+            await asyncio.to_thread(self.close, force=True)
             raise
         except (EOFError, BrokenPipeError, OSError):
-            self.close(force=True)
+            await asyncio.to_thread(self.close, force=True)
             raise ContractFailure("retrieval_unavailable") from None
         if status != "ok":
             raise ContractFailure(value)
         return value
+
+    async def _start_async(self) -> None:
+        """Запускає процес поза event loop і чекає його появи перед прибиранням."""
+        starting = asyncio.create_task(asyncio.to_thread(self._start))
+        try:
+            await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            await starting
+            raise
 
     def close(self, *, force: bool = False) -> None:
         """Просить завершення або зупиняє процес за обмежений час."""
