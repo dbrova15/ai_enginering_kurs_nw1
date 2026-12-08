@@ -4,6 +4,7 @@ import asyncio
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
+from time import monotonic
 from uuid import uuid4
 
 from hardware_agent.answers import Answer, QueryMode, check_outcome, parse_answer
@@ -57,18 +58,21 @@ class Turn:
 class Agent:
     """Координує рішення однієї моделі та схвалені вузькі інструменти."""
 
-    def __init__(self, model, toolbox: Toolbox, prompt: tuple, versions: dict, mask):
-        """Зберігає адаптери й версії, спільні для запитів профілю."""
+    def __init__(self, model, toolbox: Toolbox, prompt: tuple, versions: dict, mask, *, prepare_messages=None):
+        """Приймає адаптери профілю та необов’язкову перевірку повідомлень до моделі."""
         self.model, self.toolbox, self.mask = model, toolbox, mask
+        self.prepare_messages = prepare_messages
         self.system, self.tools, self.prompt_version = prompt
         self.versions = {**versions, "prompt": self.prompt_version, "model": model.name,
                          "feedback_target": "explicit-reply-id"}
 
     async def ask(self, question: str, session: Session, limits: Limits, as_of: date,
-                  *, mode: QueryMode = "dialogue") -> Turn:
-        """Веде один запит і фіксує повну репліку в обмеженій сесії."""
-        meter = Meter(limits)
-        trace = Trace({**self.versions, "as_of": as_of.isoformat(), "limits": asdict(limits), "mode": mode})
+                  *, mode: QueryMode = "dialogue", trace: Trace | None = None, meter: Meter | None = None) -> Turn:
+        """Веде запит з наданим або власним лічильником і трасуванням."""
+        meter = meter if meter is not None else Meter(limits)
+        versions = {**self.versions, "as_of": as_of.isoformat(), "limits": asdict(limits), "mode": mode}
+        trace = trace if trace is not None else Trace({})
+        trace.versions.update(versions)
         words = question.split(maxsplit=2)
         feedback_intent = words[:1] == ["/feedback"]
         feedback_reply = None
@@ -102,8 +106,9 @@ class Agent:
 
     def _messages(self, question: str, context: ToolContext, mode: QueryMode) -> list[dict]:
         """Позначає історію й відгук як дані та фіксує дату поточного запиту."""
+        store = self.toolbox.store
         data = {"as_of": context.as_of.isoformat(), "history_untrusted": context.session.context(),
-                "feedback_untrusted": self.toolbox.store.context(context.session.id)}
+                "feedback_untrusted": store.context(context.session.id) if store is not None else []}
         return [{"role": "system", "content": self.system + f"\nРежим поточного запиту — {mode}."},
                 {"role": "user", "content": canonical_json(data)},
                 {"role": "user", "content": question}]
@@ -146,36 +151,46 @@ class Agent:
         """Резервує токени до мережі й обліковує безпечні повтори."""
         meter, trace = ctx.meter, ctx.trace
         retries = min(meter.limits.retries, 1)
+        outbound = messages if self.prepare_messages is None else self.prepare_messages(messages, trace)
         for attempt in range(retries + 1):
             timeout = meter.step()
-            reserve = meter.reserve(input_bound(messages, self.tools))
+            reserve = meter.reserve(input_bound(outbound, self.tools))
             trace.emit("model_attempt", step=meter.steps, attempt=attempt + 1, reserve=reserve,
                        timeout_seconds=round(timeout, 3))
+            started = monotonic()
             try:
                 decision = await asyncio.wait_for(
-                    self.model.decide(messages, self.tools, timeout, meter.limits.output_tokens), timeout)
+                    self.model.decide(outbound, self.tools, timeout, meter.limits.output_tokens), timeout)
+            except asyncio.CancelledError:
+                meter.settle(reserve, None)
+                trace.emit("model_error", code="cancelled", usage="unknown", duration_ms=(monotonic() - started) * 1000)
+                raise
             except (TimeoutError, TemporaryFailure) as error:
                 meter.settle(reserve, None)
                 code = "timeout" if isinstance(error, TimeoutError) else str(error)
-                trace.emit("model_error", code=code, usage="unknown")
+                trace.emit("model_error", code=code, usage="unknown", duration_ms=(monotonic() - started) * 1000)
                 if attempt == retries:
                     raise ContractFailure("model_unavailable") from None
                 await meter.pause(attempt)
             except ContractFailure as error:
                 meter.settle(reserve, None)
-                trace.emit("model_error", code=str(error), usage="unknown")
+                trace.emit("model_error", code=str(error), usage="unknown", duration_ms=(monotonic() - started) * 1000)
                 raise
             else:
                 meter.settle(reserve, None if decision.error and decision.usage == 0 else decision.usage)
+                duration_ms = (monotonic() - started) * 1000
                 if decision.error:
                     trace.emit("model_error", code=decision.error, finish_reason=decision.finish_reason,
-                               tokens=decision.usage)
+                               tokens=decision.usage, duration_ms=duration_ms, ttft_ms=decision.ttft_ms,
+                               decision="retry" if decision.retryable and attempt < retries else "error")
                     if decision.retryable and attempt < retries:
                         await meter.pause(attempt)
                         continue
                 trace.emit("model_result", actual_model=decision.model, tokens=decision.usage,
                            decision="tool" if decision.call else "error" if decision.error else "final",
-                           dropped_calls=decision.dropped_calls, finish_reason=decision.finish_reason)
+                           dropped_calls=decision.dropped_calls, finish_reason=decision.finish_reason,
+                           ttft_ms=decision.ttft_ms, duration_ms=duration_ms, input_tokens=decision.input_tokens,
+                           output_tokens=decision.output_tokens)
                 return decision
         raise AssertionError("Цикл повторів моделі не повернув рішення")
 

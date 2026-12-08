@@ -1,0 +1,4 @@
+-r requirements-agent.txt
+fastapi==0.165.2
+redis==8.2.0
+uvicorn==0.55.0

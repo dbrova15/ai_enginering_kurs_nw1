@@ -36,8 +36,8 @@ def run_answers(retriever, cases: list, system: str, client, tokens, config, jud
     """Генерує кожний кейс один раз і відділяє judge failures від результату бота.
 
     Зберігає contexts, reference тільки в evaluation artifact, а також
-    source/hit IDs і окремі attempts судді. Після budget failure наступні
-    запити блокуються Budget; run не видається за complete.
+    source/hit IDs і окремі attempts судді. Після помилки автентифікації
+    генератора або судді решта кейсів фіксується без нових викликів.
     """
     records, scores = [], []
     for case in cases:
@@ -48,20 +48,23 @@ def run_answers(retriever, cases: list, system: str, client, tokens, config, jud
         judge_correct, faithful, judged = None, None, {}
         context = {"selected": {}, "text": "[]", "skipped": []}
         hits = []
-        try:
-            hits = retriever.search(case.question, case.filter_language, case.filter_format)
-            retrieval_seconds = time.perf_counter() - started
-            result, context = generate(case.question, hits, system, client, tokens, config)
-            pipeline_seconds = time.perf_counter() - started
-            if result.answer is not None:
-                if case.answerable and case.scoring_mode == "judge":
-                    judge_correct, judged["correct_reason"] = judge.correct(case, result.answer)
-                faithful, judged["claims"] = judge.faithful(result.answer, context["selected"])
-        except Exception as error:
-            # Provider bodies/keys не потрапляють у result; справжній тип потрібен для audit.
-            judged["error"] = type(error).__name__
-            if result is None:
-                result = Result(status="failed", answer=None, selected_ids=[], error=type(error).__name__)
+        if any(getattr(item, "authentication_failed", False) is True for item in (client, judge.client)):
+            result = Result(status="failed", answer=None, selected_ids=[], error="provider_authentication_aborted")
+        else:
+            try:
+                hits = retriever.search(case.question, case.filter_language, case.filter_format)
+                retrieval_seconds = time.perf_counter() - started
+                result, context = generate(case.question, hits, system, client, tokens, config)
+                pipeline_seconds = time.perf_counter() - started
+                if result.answer is not None:
+                    if case.answerable and case.scoring_mode == "judge":
+                        judge_correct, judged["correct_reason"] = judge.correct(case, result.answer)
+                    faithful, judged["claims"] = judge.faithful(result.answer, context["selected"])
+            except Exception as error:
+                # Сирі відповіді провайдера не потрапляють до артефакту оцінювання.
+                judged["error"] = type(error).__name__
+                if result is None:
+                    result = Result(status="failed", answer=None, selected_ids=[], error=type(error).__name__)
         item = score(result, case, judge_correct=judge_correct, faithful=faithful)
         records.append({"case_id": case.case_id, "reference": case.reference, "question": case.question,
                         "filters": {"language": case.filter_language, "format": case.filter_format},
