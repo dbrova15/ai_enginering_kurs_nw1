@@ -19,6 +19,19 @@ class AskRequest(Record):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
+class HistoryExchange(AskRequest):
+    """Недовірена пара реплік без посилань на докази або стан інструментів."""
+
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1200)]
+
+
+class StreamAskRequest(AskRequest):
+    """Додає вибір провайдера й обмежену історію браузерної сесії."""
+
+    provider: Literal["ollama", "openai", "openrouter"] | None = None
+    history: list[HistoryExchange] = Field(default_factory=list, max_length=6)
+
+
 class Citation(Record):
     """Видає лише дозволені метадані доказу, на який є посилання."""
 

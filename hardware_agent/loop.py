@@ -1,15 +1,13 @@
 """Обмежений цикл від поточної репліки до перевіреної відповіді."""
 
-import asyncio
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
-from time import monotonic
 from uuid import uuid4
 
 from hardware_agent.answers import Answer, QueryMode, check_outcome, parse_answer
-from hardware_agent.limits import ContractFailure, Limits, Meter, Stopped, TemporaryFailure
-from hardware_agent.model import input_bound
+from hardware_agent.limits import ContractFailure, Limits, Meter, Stopped
+from hardware_agent.model import call_model
 from hardware_agent.revisions import revision_hints
 from hardware_agent.session import Exchange, Session
 from hardware_agent.tools.contracts import Evidence
@@ -58,10 +56,12 @@ class Turn:
 class Agent:
     """Координує рішення однієї моделі та схвалені вузькі інструменти."""
 
-    def __init__(self, model, toolbox: Toolbox, prompt: tuple, versions: dict, mask, *, prepare_messages=None):
-        """Приймає адаптери профілю та необов’язкову перевірку повідомлень до моделі."""
+    def __init__(self, model, toolbox: Toolbox, prompt: tuple, versions: dict, mask, *,
+                 prepare_messages=None, repair_schema: dict | None = None):
+        """Приймає адаптери профілю, фільтр повідомлень і опційну схему виправлення."""
         self.model, self.toolbox, self.mask = model, toolbox, mask
         self.prepare_messages = prepare_messages
+        self.repair_schema = repair_schema
         self.system, self.tools, self.prompt_version = prompt
         self.versions = {**versions, "prompt": self.prompt_version, "model": model.name,
                          "feedback_target": "explicit-reply-id"}
@@ -118,9 +118,11 @@ class Agent:
         """Приймає одне рішення за крок і пов'язує tool message із його ID."""
         seen_calls = set()
         corrections = 0
+        response_schema = None
         while True:
-            decision = await self._call_model(messages, ctx)
-            if decision.error:
+            decision = await self._call_model(messages, ctx, response_schema=response_schema)
+            truncated = decision.error == "truncated_model_response"
+            if decision.error and not (truncated and self.repair_schema and evidence and not corrections):
                 raise ContractFailure(decision.error)
             if decision.call:
                 call = decision.call
@@ -138,6 +140,8 @@ class Agent:
                                                       "content": canonical_json(payload)}])
                 continue
             try:
+                if truncated:
+                    raise ContractFailure(decision.error)
                 answer = parse_answer(decision.content or "", evidence, self.mask)
                 return check_outcome(answer, messages, evidence, ctx.as_of, ctx.feedback_intent, mode=mode)
             except ContractFailure as error:
@@ -145,54 +149,15 @@ class Agent:
                 if corrections:
                     raise
                 corrections += 1
-                messages.append({"role": "user", "content": _correction(str(error))})
+                if (truncated or str(error) == "invalid_answer") and evidence:
+                    response_schema = self.repair_schema
+                messages.append({"role": "user", "content": _correction(str(error), structured=response_schema is not None)})
 
-    async def _call_model(self, messages: list[dict], ctx: ToolContext):
-        """Резервує токени до мережі й обліковує безпечні повтори."""
-        meter, trace = ctx.meter, ctx.trace
-        retries = min(meter.limits.retries, 1)
-        outbound = messages if self.prepare_messages is None else self.prepare_messages(messages, trace)
-        for attempt in range(retries + 1):
-            timeout = meter.step()
-            reserve = meter.reserve(input_bound(outbound, self.tools))
-            trace.emit("model_attempt", step=meter.steps, attempt=attempt + 1, reserve=reserve,
-                       timeout_seconds=round(timeout, 3))
-            started = monotonic()
-            try:
-                decision = await asyncio.wait_for(
-                    self.model.decide(outbound, self.tools, timeout, meter.limits.output_tokens), timeout)
-            except asyncio.CancelledError:
-                meter.settle(reserve, None)
-                trace.emit("model_error", code="cancelled", usage="unknown", duration_ms=(monotonic() - started) * 1000)
-                raise
-            except (TimeoutError, TemporaryFailure) as error:
-                meter.settle(reserve, None)
-                code = "timeout" if isinstance(error, TimeoutError) else str(error)
-                trace.emit("model_error", code=code, usage="unknown", duration_ms=(monotonic() - started) * 1000)
-                if attempt == retries:
-                    raise ContractFailure("model_unavailable") from None
-                await meter.pause(attempt)
-            except ContractFailure as error:
-                meter.settle(reserve, None)
-                trace.emit("model_error", code=str(error), usage="unknown", duration_ms=(monotonic() - started) * 1000)
-                raise
-            else:
-                meter.settle(reserve, None if decision.error and decision.usage == 0 else decision.usage)
-                duration_ms = (monotonic() - started) * 1000
-                if decision.error:
-                    trace.emit("model_error", code=decision.error, finish_reason=decision.finish_reason,
-                               tokens=decision.usage, duration_ms=duration_ms, ttft_ms=decision.ttft_ms,
-                               decision="retry" if decision.retryable and attempt < retries else "error")
-                    if decision.retryable and attempt < retries:
-                        await meter.pause(attempt)
-                        continue
-                trace.emit("model_result", actual_model=decision.model, tokens=decision.usage,
-                           decision="tool" if decision.call else "error" if decision.error else "final",
-                           dropped_calls=decision.dropped_calls, finish_reason=decision.finish_reason,
-                           ttft_ms=decision.ttft_ms, duration_ms=duration_ms, input_tokens=decision.input_tokens,
-                           output_tokens=decision.output_tokens)
-                return decision
-        raise AssertionError("Цикл повторів моделі не повернув рішення")
+    async def _call_model(self, messages: list[dict], ctx: ToolContext, *, response_schema: dict | None):
+        """Готує модельний запит, обмежуючи структуроване виправлення наявними доказами."""
+        outbound = messages if self.prepare_messages is None else self.prepare_messages(messages, ctx.trace)
+        tools = self.tools if response_schema is None else []
+        return await call_model(self.model, outbound, tools, ctx.meter, ctx.trace, response_schema=response_schema)
 
 
 def partial_answer(evidence: dict[str, Evidence]) -> Answer:
@@ -207,8 +172,18 @@ def partial_answer(evidence: dict[str, Evidence]) -> Answer:
     ])
 
 
-def _correction(code: str) -> str:
+def _correction(code: str, *, structured: bool = False) -> str:
     """Повертає службову підказку для одного виправлення рішення."""
+    if structured:
+        return ("Поверни один JSON-об’єкт. Для відповіді використай status=answer і один елемент claims. "
+                "У claims[].text напиши одне-два зв’язні речення літературною українською. "
+                "Якщо питають про можливості пристрою, напиши рівно одне речення за зразком «Пристрій X має A для … і B для …». "
+                "Підстав лише підтверджені можливості та їхнє призначення. "
+                "Деталі внутрішньої реалізації додавай лише за прямим запитом. "
+                "Переклади загальні слова та збережи назви стандартів. "
+                "Назви кожну можливість один раз, одразу з її призначенням. Номери цитат у текст не додавай. "
+                "У chunk_ids збережи ID доказів для всього абзацу. "
+                "Для відмови або уточнення поверни тільки status і message українською.")
     instructions = {
         "read_required": "Перед висновком про корпус спочатку зроби потрібний виклик читання.",
         "direct_after_tool": "Заверши запитані виклики. Потім поверни answer, not_found, clarify або unavailable.",

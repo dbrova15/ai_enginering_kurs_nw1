@@ -72,7 +72,7 @@ class Hw4ApiCase(unittest.IsolatedAsyncioTestCase):
     """Надає спільний стенд ASGI з підміненою моделлю й реальним Redis."""
 
     @asynccontextmanager
-    async def client(self, *, model=None, guard=True, settings=None, **options):
+    async def client(self, *, model=None, providers=None, guard=True, settings=None, **options):
         """Підміняє залежність моделі та відкриває HTTPX у пам’яті процесу."""
         settings = settings or Settings(api_keys=(OWNER, OTHER), redis_url=TEST_REDIS,
                                         namespace=f"test:{uuid4().hex}", as_of=date(2026, 12, 8), **options)
@@ -85,7 +85,7 @@ class Hw4ApiCase(unittest.IsolatedAsyncioTestCase):
                             filter_evidence=filtered_evidence if guard else None, filter_search=filtered_search)
             prompt = ("Перевірений системний текст.", [], {"system_sha256": "fixture"})
             return Runtime(config, redis, stub, tools, prompt, {"profile": "fixture"}, str,
-                           limits=Limits(tokens=4000, retries=1, backoff_seconds=0))
+                           limits=Limits(tokens=4000, retries=1, backoff_seconds=0), providers=providers)
 
         app = create_app(settings, builder=builder)
         app.dependency_overrides[get_model] = lambda: stub

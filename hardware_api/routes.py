@@ -9,7 +9,9 @@ from fastapi.responses import StreamingResponse
 from redis.exceptions import RedisError
 
 from .admission import state_unavailable
-from .contracts import ApiFailure, AskRequest, AskResponse, ErrorResponse, JobAccepted, JobStatus
+from .auth import COOKIE_NAME
+from .auth_routes import authorize_browser
+from .contracts import ApiFailure, AskRequest, AskResponse, ErrorResponse, JobAccepted, JobStatus, StreamAskRequest
 from .jobs import StoredJob
 from .runtime import Execution, Runtime
 
@@ -32,9 +34,33 @@ async def authorize(request: Request, x_api_key: Annotated[str | None, Header()]
     """Встановлює власника й застосовує ліміт до читання кешу або стану."""
     runtime = get_runtime(request)
     owner = runtime.admission.identify(x_api_key)
-    used = await runtime.admission.rate(owner)
-    request.state.trace.emit("admission", rate_used=used)
+    await apply_rate(request, owner)
     return owner
+
+
+async def apply_rate(request: Request, owner: str) -> None:
+    """Застосовує ліміт за власником перед роботою з кешем або моделлю."""
+    used = await get_runtime(request).admission.rate(owner)
+    request.state.trace.emit("admission", rate_used=used)
+
+
+async def stream_client(body: StreamAskRequest, request: Request, api_key: str | None, local_model):
+    """Вибирає власника та модель, зберігаючи локальний контракт API-ключа."""
+    runtime = get_runtime(request)
+    if COOKIE_NAME not in request.cookies:
+        owner = await authorize(request, api_key)
+        if "history" in body.model_fields_set:
+            raise ApiFailure(422, "history_requires_session", "Історія доступна у браузерній сесії.")
+        if "provider" in body.model_fields_set:
+            raise ApiFailure(422, "provider_requires_session", "Вибір провайдера доступний у браузерній сесії.")
+        return owner, local_model
+    if api_key is not None:
+        raise ApiFailure(400, "ambiguous_credentials", "Передайте облікові дані одного типу.")
+    session = await authorize_browser(request)
+    if body.provider not in runtime.models:
+        raise ApiFailure(422, "provider_unconfigured", "Оберіть налаштованого провайдера.")
+    await apply_rate(request, session.owner)
+    return session.owner, local_model if body.provider == "ollama" else runtime.models[body.provider]
 
 
 @router.post("/ask", response_model=AskResponse)
@@ -49,11 +75,14 @@ async def ask(body: AskRequest, request: Request, owner: Annotated[str, Depends(
 
 
 @router.post("/ask/stream", response_class=StreamingResponse)
-async def ask_stream(body: AskRequest, request: Request, owner: Annotated[str, Depends(authorize)],
+async def ask_stream(body: StreamAskRequest, request: Request, x_api_key: Annotated[str | None, Header()] = None,
                      model=Depends(get_model)) -> StreamingResponse:
     """Виконує перевірки до відкриття SSE, передає прогрес і один результат."""
     runtime, trace = get_runtime(request), request.state.trace
-    prepared = await runtime.prepare(owner, runtime.check(body.question, trace), model, trace)
+    owner, model = await stream_client(body, request, x_api_key, model)
+    checked = runtime.check(body.question, trace)
+    prepared = await runtime.prepare(owner, checked, model, trace, history=body.history,
+                                     browser=COOKIE_NAME in request.cookies)
     return ReservedStream(request, runtime, prepared, model)
 
 

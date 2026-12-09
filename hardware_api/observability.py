@@ -17,6 +17,7 @@ SAFE_FIELDS = frozenset({
     "embedding_calls", "finish_reason", "input_tokens", "location", "model_attempts", "name", "output_tokens",
     "queue_depth", "rate_used", "reason", "rerank_candidates", "rerank_ms", "search_ms", "status", "step",
     "steps", "tokens", "tokens_charged", "tokens_reported", "ttft_ms", "usage", "usage_unknown", "wait_ms",
+    "provider", "requested_model", "actual_model", "history_count",
 })
 
 
@@ -69,7 +70,9 @@ class Observability:
                 known_tokens = event.get("tokens_reported", known_tokens)
         self.counts["model_tokens_reported"] += known_tokens
         payload = {"kind": "hw4_trace", "trace_id": trace.run_id, "outcome": outcome, "source": source,
-                   "duration_ms": duration_ms, "external_cost_usd": 0.0,
+                   "duration_ms": duration_ms,
+                   "external_cost_usd": (None if trace.versions.get("provider", "ollama") != "ollama"
+                                         and not any(event["event"] == "cache_hit" for event in events) else 0.0),
                    "usage_tokens_reported": known_tokens, "events": events}
         self.log.info("%s", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         if outcome == "provider_unavailable":
@@ -102,7 +105,7 @@ class Observability:
         self.last_alert = now
         alert = {"kind": "hw4_alert", "code": "provider_unavailable", "failures": len(self.failures),
                  "window_seconds": ALERT_WINDOW_SECONDS, "trace_id": trace_id,
-                 "operator_action": "Перевірити доступність Ollama й останні trace провайдера."}
+                 "operator_action": "Перевірити доступність провайдера й останні trace."}
         self.log.warning("%s", json.dumps(alert, ensure_ascii=False, separators=(",", ":")))
 
 
@@ -120,4 +123,5 @@ def _safe_event(event: dict) -> dict:
             **{key: value for key, value in event.items() if key in SAFE_FIELDS
                and (value is None or isinstance(value, (int, float, bool))
                     or isinstance(value, str) and value.isascii() and len(value) <= 64
-                    and all(char.isalnum() or char in "_-." for char in value))}}
+                    and all(char.isalnum() or char in ("_-./:" if key in {"requested_model", "actual_model"}
+                                                      else "_-.") for char in value))}}

@@ -9,6 +9,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from hardware_agent.cli import CONTRACT_DIRECTORY, PROMPT_DIRECTORY
+from hardware_agent.answers import Answer
 from hardware_agent.corpus import load_profile
 from hardware_agent.limits import Limits, Meter
 from hardware_agent.loop import Agent, Turn
@@ -25,11 +26,13 @@ from hardware_rag.artifacts import digest, text_digest
 from .admission import Admission, Reservation
 from .cache import AnswerCache
 from .config import Settings
-from .contracts import AnswerBody, ApiFailure, AskResponse, Citation
+from .contracts import AnswerBody, ApiFailure, AskResponse, Citation, HistoryExchange
+from .conversation import TEXT_REPAIR_SCHEMA, conversation_prompt, conversation_session, conversation_tools
 from .guardrails import (BlockedInput, CheckedText, check_question, filtered_evidence, filtered_search,
                          mask_payload, mask_text, prepared_messages)
 from .jobs import Jobs
 from .observability import Observability
+from .providers import cloud_models
 
 
 READ_TOOLS = frozenset({"search_corpus", "get_source_metadata"})
@@ -47,10 +50,12 @@ class Execution:
     """Перевірене питання і попередньо узгоджений бюджет або відповідь із кешу."""
 
     question: CheckedText
-    cache_key: str
+    cache_key: str | None
     cached: AnswerBody | None
     lease: Reservation | None
     started: bool = False
+    session: Session | None = None
+    browser: bool = False
 
 
 class SerializedSearch:
@@ -76,9 +81,13 @@ class Runtime:
     """Поєднує спільні ресурси зі станом, створеним для окремого виконання."""
 
     def __init__(self, settings: Settings, redis: Redis, model, toolbox: Toolbox, prompt: tuple,
-                 identity: dict, protected_mask, *, limits: Limits | None = None, search: SerializedSearch | None = None):
+                 identity: dict, protected_mask, *, limits: Limits | None = None,
+                 search: SerializedSearch | None = None, providers: dict | None = None,
+                 pdf_variants: frozenset[str] = frozenset()):
         """Збирає спільні залежності та дає тестам використовувати локальні адаптери."""
         self.settings, self.redis, self.model = settings, redis, model
+        self.models = {"ollama": model, **(providers or {})}
+        self.pdf_variants = pdf_variants
         self.toolbox, self.prompt, self.identity = toolbox, prompt, identity
         self.protected_mask, self.search = protected_mask, search
         self.limits = limits or Limits()
@@ -88,7 +97,7 @@ class Runtime:
 
     async def close(self) -> None:
         """Закриває retrieval-процес і клієнтів API незалежно від порядку помилок."""
-        resources = [self.model.close(), self.redis.aclose()]
+        resources = [self.redis.aclose(), *(model.close() for model in self.models.values())]
         if self.search is not None:
             resources.append(self.search.close())
         await asyncio.gather(*resources)
@@ -109,21 +118,31 @@ class Runtime:
             trace.emit("guard_mask", location="input")
         return checked
 
-    async def prepare(self, owner: str, question: CheckedText, model, trace: Trace) -> Execution:
-        """Перевіряє кеш або резервує бюджет перед початком модельної роботи."""
+    async def prepare(self, owner: str, question: CheckedText, model, trace: Trace,
+                      *, history: list[HistoryExchange] | None = None, browser: bool = False) -> Execution:
+        """Готує ізольований контекст і резерв або використовує кеш самостійного запиту."""
         as_of = self.settings.as_of or datetime.now(UTC).date()
         trace.versions["as_of"] = as_of.isoformat()
-        identity = {**self.identity, "provider": "ollama", "host": self.settings.ollama_host,
-                    "port": self.settings.ollama_port, "model": model.name, "guardrails": GUARD_VERSION,
+        provider = getattr(model, "provider", "ollama")
+        endpoint = ({"host": self.settings.ollama_host, "port": self.settings.ollama_port}
+                    if provider == "ollama" else {"endpoint": model.base_url})
+        trace.versions["provider"] = provider
+        trace.emit("provider", provider=provider, requested_model=model.name)
+        identity = {**self.identity, "provider": provider, **endpoint, "model": model.name, "guardrails": GUARD_VERSION,
                     "date": as_of.isoformat(), "limits": asdict(self.limits), "prompt": self.prompt[2]}
-        key = self.cache.key(owner, question.text, identity)
-        cached = None if question.masked else await self.cache.get(key)
+        if browser:
+            identity["prompt"] = conversation_prompt(self.prompt, None, browser=True)[2]
+        key = None if history else self.cache.key(owner, question.text, identity)
+        cached = None if key is None or question.masked else await self.cache.get(key)
         if cached and cached.answer.status == "answer" and not cached.partial:
             trace.emit("cache_hit")
             return Execution(question, key, cached, None)
         trace.emit("cache_miss")
+        session = conversation_session(history, self.protected_mask) if history else None
+        if session is not None:
+            trace.emit("history", history_count=len(session.exchanges))
         lease = await self.admission.reserve(owner, trace.run_id, self.limits.tokens)
-        return Execution(question, key, None, lease)
+        return Execution(question, key, None, lease, session=session, browser=browser)
 
     async def execute(self, prepared: Execution, model, trace: Trace) -> AskResponse:
         """Виконує запит, валідує відповідь і уточнює резерв також при скасуванні."""
@@ -133,12 +152,12 @@ class Runtime:
         prepared.started = True
         meter = Meter(self.limits)
         try:
-            turn = await self._run_agent(prepared.question, model, trace, meter)
-            body = _answer_body(turn, trace)
+            turn = await self._run_agent(prepared, model, trace, meter)
+            body = _answer_body(turn, trace, browser=prepared.browser)
             cache_allowed = not prepared.question.masked and not any(
                 event["event"] in {"guard_mask", "guard_block", "tool_blocked"} for event in trace.events
             )
-            if cache_allowed:
+            if cache_allowed and prepared.cache_key is not None:
                 try:
                     await self.cache.put(prepared.cache_key, body)
                 except RedisError:
@@ -154,7 +173,7 @@ class Runtime:
         if prepared.lease is not None and not prepared.started:
             await self._settle(prepared.lease, None, trace)
 
-    async def _run_agent(self, question: CheckedText, model, trace: Trace, meter: Meter) -> Turn:
+    async def _run_agent(self, prepared: Execution, model, trace: Trace, meter: Meter) -> Turn:
         """Враховує очікування у дедлайні та використовує ізольовану пам’ять запиту."""
         start_wait = monotonic()
         if self.slots.locked() and self.obs.waiting >= self.settings.max_waiting:
@@ -181,9 +200,18 @@ class Runtime:
                     trace.emit("guard_mask", location="output")
                 return clean
 
-            agent = Agent(model, self.toolbox, self.prompt, self.identity,
-                          mask_answer, prepare_messages=prepared_messages)
-            return await agent.ask(question.text, Session(), self.limits, as_of, mode="corpus", trace=trace, meter=meter)
+            session = prepared.session or Session()
+            toolbox = conversation_tools(self.toolbox, prepared.question.text, session, browser=prepared.browser,
+                                         pdf_variants=self.pdf_variants)
+            repair_schema = None
+            if prepared.browser:
+                repair_schema = (TEXT_REPAIR_SCHEMA if trace.versions.get("provider") == "ollama"
+                                 else {"type": "json_object"})
+            prompt = conversation_prompt(self.prompt, session, browser=prepared.browser)
+            agent = Agent(model, toolbox, prompt, self.identity,
+                          mask_answer, prepare_messages=prepared_messages, repair_schema=repair_schema)
+            return await agent.ask(prepared.question.text, session, self.limits, as_of, mode="corpus",
+                                   trace=trace, meter=meter)
         finally:
             self.obs.active -= 1
             self.slots.release()
@@ -201,8 +229,8 @@ class Runtime:
                    usage_unknown=meter.usage_unknown if meter is not None else 0)
 
 
-def _answer_body(turn: Turn, trace: Trace) -> AnswerBody:
-    """Видає лише дозволені цитати й застосовує вихідні правила після агента."""
+def _answer_body(turn: Turn, trace: Trace, *, browser: bool = False) -> AnswerBody:
+    """Формує відповідь із дозволеними цитатами та стан браузерного збою."""
     started = monotonic()
     reason = next((event["reason"] for event in reversed(trace.events) if event["event"] == "stop"), "complete")
     latest_model = next((event for event in reversed(trace.events)
@@ -213,9 +241,13 @@ def _answer_body(turn: Turn, trace: Trace) -> AnswerBody:
     )
     if reason in {"model_unavailable", "model_unreachable", "model_http_error"} or reason != "complete" and provider_error:
         raise ApiFailure(503, "provider_unavailable", "Локальна модель тимчасово недоступна. Спробуйте пізніше.")
-    cited = dict.fromkeys(chunk_id for claim in turn.answer.claims for chunk_id in claim.chunk_ids)
+    partial = reason not in {"complete", "access_denied"}
+    answer = turn.answer
+    if browser and partial:
+        answer = Answer(status="unavailable", message="Не вдалося сформувати відповідь за джерелами. Спробуйте повторити запит.")
+    cited = dict.fromkeys(chunk_id for claim in answer.claims for chunk_id in claim.chunk_ids)
     cards = [turn.evidence[chunk_id] for chunk_id in cited]
-    body = AnswerBody(answer=turn.answer, partial=reason not in {"complete", "access_denied"},
+    body = AnswerBody(answer=answer, partial=partial,
                       citations=[Citation(chunk_id=card.chunk_id, title=card.source.title, url=card.source.url,
                                           page=card.page_start) for card in cards])
     data = body.model_dump()
@@ -244,4 +276,7 @@ async def build_runtime(settings: Settings) -> Runtime:
     redis = Redis.from_url(settings.redis_url.get_secret_value(), socket_connect_timeout=2, socket_timeout=2)
     model = LocalModel(settings.ollama_model, settings.ollama_port, host=settings.ollama_host, streaming=True)
     identity = {**profile.identity, "profile_id": profile.id, "index": digest({"corpus": corpus, "retrieval": rag.model_dump(mode="json")})}
-    return Runtime(settings, redis, model, toolbox, prompt, identity, profile.mask, search=search)
+    pdf_variants = frozenset(alias.document_family.lower() for chunk in profile.chunks for alias in chunk.aliases
+                             if alias.format == "pdf" and alias.document_family)
+    return Runtime(settings, redis, model, toolbox, prompt, identity, profile.mask, search=search,
+                   providers=cloud_models(settings), pdf_variants=pdf_variants)

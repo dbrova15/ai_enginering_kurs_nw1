@@ -4,10 +4,12 @@ import os
 from datetime import date
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 from hardware_rag.config import ROOT
+from .passwords import validate_hash
 
 
 class Settings(BaseModel):
@@ -15,6 +17,13 @@ class Settings(BaseModel):
 
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
     api_keys: tuple[SecretStr, ...]
+    web_username: str | None = Field(default=None, min_length=1, max_length=80)
+    web_password_hash: SecretStr | None = None
+    web_origin: str = "http://127.0.0.1:8000"
+    openai_api_key: SecretStr | None = None
+    openai_model: str | None = None
+    openrouter_api_key: SecretStr | None = None
+    openrouter_model: str | None = None
     redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
     ollama_host: Literal["127.0.0.1", "localhost", "host.docker.internal"] = "127.0.0.1"
     ollama_port: int = Field(default=11434, ge=1, le=65535)
@@ -45,11 +54,29 @@ class Settings(BaseModel):
             raise ValueError("Ключі мають містити 24–160 ASCII-літер або цифр")
         return keys
 
+    @model_validator(mode="after")
+    def validate_web(self) -> "Settings":
+        """Вимагає повний обліковий запис і точний дозволений origin."""
+        if bool(self.web_username) != bool(self.web_password_hash):
+            raise ValueError("Задайте разом HW4_WEB_USERNAME та HW4_WEB_PASSWORD_HASH")
+        if self.web_password_hash:
+            validate_hash(self.web_password_hash.get_secret_value())
+        origin = urlsplit(self.web_origin)
+        if (origin.scheme not in {"http", "https"} or not origin.hostname or origin.username is not None
+                or self.web_origin != f"{origin.scheme}://{origin.netloc}"
+                or origin.scheme == "http" and origin.hostname not in {"127.0.0.1", "localhost", "::1"}):
+            raise ValueError("HW4_WEB_ORIGIN має містити точний HTTPS або локальний HTTP origin")
+        return self
+
     @classmethod
     def from_environment(cls) -> "Settings":
-        """Зчитує лише параметри HW4 і розбирає перелік ключів, розділених комою."""
+        """Зчитує параметри ДЗ4 і серверну конфігурацію хмарних провайдерів."""
         values = {name: os.environ[f"HW4_{name.upper()}"] for name in cls.model_fields
                   if os.environ.get(f"HW4_{name.upper()}")}
         if "api_keys" in values:
             values["api_keys"] = tuple(key.strip() for key in values["api_keys"].split(","))
+        for name in ("openai_api_key", "openai_model", "openrouter_api_key", "openrouter_model"):
+            if value := os.getenv(name.upper(), "").strip():
+                values[name] = value
+        values.setdefault("web_origin", f"http://127.0.0.1:{os.getenv('HW4_API_PORT') or '8000'}")
         return cls.model_validate(values)

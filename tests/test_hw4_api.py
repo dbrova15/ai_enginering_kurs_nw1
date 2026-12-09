@@ -2,16 +2,70 @@
 
 import asyncio
 import json
+import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+import httpx
 from redis.exceptions import RedisError
 
+from hardware_agent.answers import Answer, Claim
 from hardware_agent.model import Decision
 from hardware_api.admission import Admission
-from hardware_api.contracts import ApiFailure
+from hardware_api.app import create_app
+from hardware_api.config import Settings
+from hardware_api.contracts import ApiFailure, AskResponse, Citation
+from hardware_api.observability import Observability
 from hardware_api.routes import _events, _execute_job
 from hw4_fixtures import OWNER, OTHER, PHONE, TAX_ID, Hw4ApiCase, LocalModel
+
+
+class BrowserPageTests(unittest.IsolatedAsyncioTestCase):
+    """Перевіряє видачу сторінки та чинний SSE-маршрут без Redis і моделі."""
+
+    async def test_browser_page_and_authenticated_stream(self):
+        """Перевіряє статичні файли, застосування ключа та видачу цитати."""
+        async def execute(_prepared, _model, trace):
+            """Повертає контрольну відповідь із цитатою та ID запиту."""
+            trace.emit("retrieval")
+            answer = Answer(status="answer", claims=[Claim(text="USB", chunk_ids=["usb"])])
+            citation = Citation(chunk_id="usb", title="USB", url="https://example.org/usb", page=5)
+            return AskResponse(answer=answer, citations=[citation], trace_id=trace.run_id)
+
+        async def builder(config):
+            """Підміняє виконання, квоту й роботу зі сховищем."""
+            admission = Admission(None, config)
+            admission.rate = AsyncMock(return_value=1)
+            return SimpleNamespace(
+                close=AsyncMock(), obs=Observability(), model=object(), admission=admission,
+                check=lambda question, _trace: question, prepare=AsyncMock(return_value=object()),
+                execute=execute, refund_unstarted=AsyncMock(),
+            )
+
+        app = create_app(Settings(api_keys=(OWNER,)), builder=builder)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as browser,
+        ):
+            page = await browser.get("/")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn('type="password"', page.text)
+            self.assertNotIn(OWNER, page.text)
+            self.assertIn("form-action 'none'", page.headers["Content-Security-Policy"])
+            for name, mime in [("app.js", "javascript"), ("stream.js", "javascript"), ("styles.css", "text/css")]:
+                asset = await browser.get(f"/web/{name}")
+                self.assertEqual(asset.status_code, 200)
+                self.assertIn(mime, asset.headers["Content-Type"])
+            self.assertEqual((await browser.get("/web/index.html")).status_code, 404)
+            body = {"question": "USB"}
+            self.assertEqual((await browser.post("/ask/stream", json=body)).status_code, 401)
+            response = await browser.post("/ask/stream", json=body, headers={"X-API-Key": OWNER})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("text/event-stream", response.headers["Content-Type"])
+            self.assertIn("event: progress", response.text)
+            self.assertIn("event: answer", response.text)
+            self.assertIn('"page":5', response.text)
+            self.assertIn(response.headers["X-Trace-ID"], response.text)
 
 
 class ApiTests(Hw4ApiCase):

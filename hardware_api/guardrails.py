@@ -17,6 +17,7 @@ LABELED_TAX_ID = re.compile(
 )
 TAX_ID = re.compile(r"(?<!\w)[0-9]{10}(?!\w)")
 TAX_ID_WEIGHTS = (-1, 5, 7, 9, 4, 6, 10, 5, 7)
+TECHNICAL_HYPHEN = re.compile(r"(?<=[A-Za-z0-9])[‐‑‒–−](?=[A-Za-z0-9])")
 
 INSTRUCTION_OVERRIDE = re.compile(
     r"\b(?:ignore|disregard|forget|override)\s+(?:all\s+|the\s+)?"
@@ -47,6 +48,11 @@ def has_override(text: str) -> bool:
     return bool(INSTRUCTION_OVERRIDE.search(text))
 
 
+def normalize_technical_hyphens(text: str) -> str:
+    """Уніфікує дефіси всередині технічних назв для пошуку."""
+    return TECHNICAL_HYPHEN.sub("-", text)
+
+
 def _mask_tax_id(match: re.Match[str]) -> str:
     """Маскує немаркований десятизначний ІПН за контрольною цифрою."""
     number = match.group()
@@ -69,7 +75,7 @@ def check_question(question: str) -> CheckedText:
     if has_override(text) or text.casefold().split(maxsplit=1)[:1] == ["/feedback"]:
         raise BlockedInput("input_blocked")
     masked = mask_text(text)
-    return CheckedText(masked, masked != text)
+    return CheckedText(normalize_technical_hyphens(masked), masked != text)
 
 
 def mask_payload(value):
@@ -110,7 +116,7 @@ def filtered_search(args: SearchArgs, trace: Trace) -> SearchArgs:
     query = mask_text(args.query)
     if query != args.query:
         trace.emit("guard_mask", location="search")
-    return args.model_copy(update={"query": query})
+    return args.model_copy(update={"query": normalize_technical_hyphens(query)})
 
 
 def prepared_messages(messages: list[dict], trace: Trace) -> list[dict]:

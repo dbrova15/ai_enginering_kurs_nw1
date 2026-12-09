@@ -1,13 +1,15 @@
-"""Адаптер локального Chat Completions із нативними tool calls."""
+"""Адаптери Chat Completions із нативними tool calls."""
 
+import asyncio
 import json
 from dataclasses import dataclass, replace
 from time import monotonic
 
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, DefaultAsyncHttpxClient
+from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import ValidationError
 
-from hardware_agent.limits import ContractFailure, TemporaryFailure
+from hardware_agent.limits import ContractFailure, Meter, TemporaryFailure
+from hardware_agent.trace import Trace
 from hardware_agent.model_stream import StreamingReply
 
 
@@ -43,24 +45,26 @@ class Decision:
     output_tokens: int | None = None
 
 
-class LocalModel:
-    """Виконує одну асинхронну спробу Ollama з вимкненим SDK retry."""
+class ChatModel:
+    """Виконує одну асинхронну спробу Chat Completions із вимкненим SDK retry."""
 
-    def __init__(self, model: str, port: int, *, host: str = "127.0.0.1", streaming: bool = False):
-        """Підключається до довіреної адреси Ollama та опційно збирає потік."""
-        self.name = model
+    def __init__(self, provider: str, model: str, base_url: str, api_key: str, *, streaming: bool):
+        """Відкриває клієнт довіреного endpoint і фіксує його ідентичність."""
+        self.provider, self.name, self.base_url = provider, model, base_url
         self.streaming = streaming
-        self.client = AsyncOpenAI(base_url=f"http://{host}:{port}/v1", api_key="ollama", max_retries=0,
+        self.client = AsyncOpenAI(base_url=base_url, api_key=api_key, max_retries=0,
                                   http_client=DefaultAsyncHttpxClient(trust_env=False))
 
     async def close(self) -> None:
         """Закриває HTTP-з'єднання адаптера."""
         await self.client.close()
 
-    async def decide(self, messages: list[dict], tools: list[dict], timeout: float, max_tokens: int) -> Decision:
+    async def decide(self, messages: list[dict], tools: list[dict], timeout: float, max_tokens: int, *,
+                     response_schema: dict | None = None) -> Decision:
         """Розрізняє придатне рішення, порожню відповідь і обрив провайдера."""
-        request = dict(model=self.name, messages=messages, tools=tools,
-                       temperature=0, max_tokens=max_tokens, reasoning_effort="none", timeout=timeout)
+        request = self._request(messages, tools, timeout, max_tokens)
+        if response_schema is not None:
+            request["response_format"] = response_schema
         ttft = None
         try:
             if self.streaming:
@@ -77,11 +81,23 @@ class LocalModel:
             if self.streaming:
                 raise TemporaryFailure("model_unreachable") from None
             raise ContractFailure("model_unreachable") from None
-        except ValidationError:
+        except (APIError, ValidationError):
             raise ContractFailure("model_protocol_error") from None
         return replace(self._decision(response), ttft_ms=ttft,
                        input_tokens=getattr(response.usage, "prompt_tokens", None),
                        output_tokens=getattr(response.usage, "completion_tokens", None))
+
+    def _request(self, messages: list[dict], tools: list[dict], timeout: float, max_tokens: int) -> dict:
+        """Збирає формат запиту з урахуванням обмежень вибраного API."""
+        request = dict(model=self.name, messages=messages, temperature=0, timeout=timeout)
+        if self.provider == "ollama":
+            request.update(tools=tools, max_tokens=max_tokens, reasoning_effort="none")
+        else:
+            token_field = "max_completion_tokens" if self.provider == "openai" else "max_tokens"
+            request[token_field] = max_tokens
+            if tools:
+                request["tools"] = tools
+        return request
 
     async def _stream(self, request: dict):
         """Вимірює час до першого тексту чи аргументу й збирає типізовану відповідь."""
@@ -117,11 +133,70 @@ class LocalModel:
         return Decision(usage, response.model, error="invalid_model_decision", finish_reason=reason)
 
 
-def input_bound(messages: list[dict], tools: list[dict]) -> int:
+class LocalModel(ChatModel):
+    """Зберігає чинний спосіб підключення до локального Ollama."""
+
+    def __init__(self, model: str, port: int, *, host: str = "127.0.0.1", streaming: bool = False):
+        """Передає локальну адресу без зміни контракту клієнтів ДЗ3."""
+        super().__init__("ollama", model, f"http://{host}:{port}/v1", "ollama", streaming=streaming)
+
+
+def input_bound(messages: list[dict], tools: list[dict], response_schema: dict | None = None) -> int:
     """Бере UTF-8 розмір видимого JSON і запас на шаблон Ollama.
 
     Для Qwen byte fallback кожен байт може коштувати токен. Запас покриває
     обгортку chat template, а фактичний usage уточнює залишок бюджету.
     """
-    payload = json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False, separators=(",", ":"))
+    body = {"messages": messages, "tools": tools}
+    if response_schema is not None:
+        body["response_format"] = response_schema
+    payload = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     return len(payload.encode("utf-8")) + 256 + 64 * len(messages)
+
+
+async def call_model(model, messages: list[dict], tools: list[dict], meter: Meter, trace: Trace, *,
+                     response_schema: dict | None = None) -> Decision:
+    """Резервує токени до мережі й обліковує безпечні повтори."""
+    retries = min(meter.limits.retries, 1)
+    options = {"response_schema": response_schema} if response_schema is not None else {}
+    for attempt in range(retries + 1):
+        timeout = meter.step()
+        reserve = meter.reserve(input_bound(messages, tools, response_schema))
+        trace.emit("model_attempt", step=meter.steps, attempt=attempt + 1, reserve=reserve,
+                   timeout_seconds=round(timeout, 3))
+        started = monotonic()
+        try:
+            decision = await asyncio.wait_for(
+                model.decide(messages, tools, timeout, meter.limits.output_tokens, **options), timeout)
+        except asyncio.CancelledError:
+            meter.settle(reserve, None)
+            trace.emit("model_error", code="cancelled", usage="unknown", duration_ms=(monotonic() - started) * 1000)
+            raise
+        except (TimeoutError, TemporaryFailure) as error:
+            meter.settle(reserve, None)
+            code = "timeout" if isinstance(error, TimeoutError) else str(error)
+            trace.emit("model_error", code=code, usage="unknown", duration_ms=(monotonic() - started) * 1000)
+            if attempt == retries:
+                raise ContractFailure("model_unavailable") from None
+            await meter.pause(attempt)
+        except ContractFailure as error:
+            meter.settle(reserve, None)
+            trace.emit("model_error", code=str(error), usage="unknown", duration_ms=(monotonic() - started) * 1000)
+            raise
+        else:
+            meter.settle(reserve, None if decision.error and decision.usage == 0 else decision.usage)
+            duration_ms = (monotonic() - started) * 1000
+            if decision.error:
+                trace.emit("model_error", code=decision.error, finish_reason=decision.finish_reason,
+                           tokens=decision.usage, duration_ms=duration_ms, ttft_ms=decision.ttft_ms,
+                           decision="retry" if decision.retryable and attempt < retries else "error")
+                if decision.retryable and attempt < retries:
+                    await meter.pause(attempt)
+                    continue
+            trace.emit("model_result", actual_model=decision.model, tokens=decision.usage,
+                       decision="tool" if decision.call else "error" if decision.error else "final",
+                       dropped_calls=decision.dropped_calls, finish_reason=decision.finish_reason,
+                       ttft_ms=decision.ttft_ms, duration_ms=duration_ms, input_tokens=decision.input_tokens,
+                       output_tokens=decision.output_tokens)
+            return decision
+    raise AssertionError("Цикл повторів моделі не повернув рішення")
