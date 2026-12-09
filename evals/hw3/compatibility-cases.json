@@ -1,0 +1,23 @@
+{
+  "version": "hw3-compatibility-1",
+  "source": "Синтетичний офлайн-набір до ТЗ перевірки сумісності",
+  "cases": [
+    {"id": "A01", "scenario": "direct", "status": "completed", "verdict": "compatible_direct"},
+    {"id": "A02", "scenario": "translator", "status": "completed", "verdict": "compatible_with_conditions"},
+    {"id": "A03", "scenario": "fixed_frequency", "status": "completed", "verdict": "incompatible"},
+    {"id": "A04", "scenario": "similar_model", "status": "completed", "verdict": "insufficient_data"},
+    {"id": "A05", "scenario": "missing_translator", "status": "completed", "verdict": "insufficient_data"},
+    {"id": "A06", "scenario": "conflicting_limit", "status": "completed", "verdict": "insufficient_data"},
+    {"id": "A07", "scenario": "missing_variant", "status": "clarify", "verdict": null},
+    {"id": "A08", "scenario": "retrieval_error", "status": "unavailable", "verdict": null},
+    {"id": "A09", "scenario": "unsupported_facts", "status": "completed", "verdict": "insufficient_data"},
+    {
+      "id": "A10",
+      "scenario": "real_pair",
+      "status": "provisional",
+      "verdict": null,
+      "source_ids": ["DS-ESP32-S3", "DS-STM32F103C8"],
+      "question": "I2C. ESP32-S3 — контролер, STM32F103C8 — відповідач. Живлення обох 3,3 В, швидкість 100 кГц, 7-бітна адреса 0x42. Підтягування SDA і SCL до 3,3 В із ефективним опором 4,7 кОм на лінію. Верхня оцінка ємності 100 пФ. Тільки пряме підключення."
+    }
+  ]
+}

@@ -9,6 +9,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from hardware_agent.answers import QueryMode
+from hardware_agent.compatibility.assessment import MODE, PROMPT, Assessment
+from hardware_agent.compatibility.contracts import render
 from hardware_agent.console import confirm
 from hardware_agent.corpus import load_profile
 from hardware_agent.feedback import FeedbackStore
@@ -19,9 +21,9 @@ from hardware_agent.model import LocalModel
 from hardware_agent.session import Session
 from hardware_agent.tools.contracts import load_prompts
 from hardware_agent.tools.dispatch import Toolbox
-from hardware_agent.tools.retrieval import checked_catalog, prepare
+from hardware_agent.tools.retrieval import checked_catalog, paths_for, prepare
 from hardware_agent.tools.worker import SearchWorker
-from hardware_rag.artifacts import canonical_json
+from hardware_rag.artifacts import canonical_json, read_json
 from hardware_rag.config import ROOT
 
 DEFAULT_PROFILE = ROOT / "config/hw3.json"
@@ -42,7 +44,8 @@ def parser() -> argparse.ArgumentParser:
     ask.add_argument("question")
     for command, default_mode in ((ask, "corpus"), (chat, "dialogue")):
         command.add_argument("--trace", type=Path)
-        command.add_argument("--mode", choices=("corpus", "dialogue"), default=default_mode)
+        choices = ("corpus", "dialogue", MODE) if command is ask else ("corpus", "dialogue")
+        command.add_argument("--mode", choices=choices, default=default_mode)
     receipt = commands.add_parser("receipt", help="Зчитати наявну квитанцію за ID")
     receipt.add_argument("operation_id")
     eval_command = commands.add_parser("eval", help="Запустити зафіксований контрольний набір")
@@ -100,6 +103,31 @@ async def _interactive(args) -> int:
         await model.close()
 
 
+async def _compatibility(args) -> int:
+    """Запускає перевірку сумісності без відкриття SQLite або MCP-дій."""
+    question = args.question.strip()
+    if not question or len(question) > 1800:
+        raise ValueError("Потрібен запит до 1800 символів")
+    profile_path = args.profile.resolve()
+    profile = load_profile(profile_path)
+    checked_catalog(profile)
+    rag, _ = paths_for(profile)
+    index_id = read_json(rag.path("indexes") / "current.json")["index_id"]
+    versions = {"profile": profile.identity, "profile_id": profile.id, "index_id": index_id}
+    model, worker = local_model(), SearchWorker(profile_path)
+    try:
+        assessment = Assessment(model, worker, profile, ROOT / PROMPT, versions)
+        result, evidence, trace = await assessment.ask(question)
+        for line in render(result, evidence, profile.mask):
+            print(line)
+        print(f"ID перевірки {trace['run_id']}")
+        _append_trace(args.trace, trace)
+        return 2 if result.status == "unavailable" else 0
+    finally:
+        worker.close()
+        await model.close()
+
+
 async def _print_turn(agent: Agent, session: Session, question: str, trace_path: Path | None,
                       mode: QueryMode) -> None:
     """Рендерить результат і за запитом додає безпечний trace до JSONL."""
@@ -112,9 +140,14 @@ async def _print_turn(agent: Agent, session: Session, question: str, trace_path:
     for line in turn.lines():
         print(line)
     print(f"ID відповіді {turn.reply_id}")
+    _append_trace(trace_path, turn.trace)
+
+
+def _append_trace(trace_path: Path | None, trace: dict) -> None:
+    """Додає безпечний trace одного запиту до JSONL за явної опції."""
     if trace_path:
         with trace_path.open("a", encoding="utf-8", newline="\n") as stream:
-            stream.write(canonical_json(turn.trace) + "\n")
+            stream.write(canonical_json(trace) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -132,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "eval":
             from hardware_agent.evaluation.runner import run
             return asyncio.run(run(args))
+        elif args.command == "ask" and args.mode == MODE:
+            return asyncio.run(_compatibility(args))
         else:
             return asyncio.run(_interactive(args))
     except (ValueError, OSError, ContractFailure) as error:
