@@ -1,0 +1,44 @@
+{
+  "base": {
+    "open_drain": [true, "", "I2C SDA and SCL use open drain."],
+    "sda": ["P1", "", "I2C SDA is on P1."],
+    "scl": ["P2", "", "I2C SCL is on P2."],
+    "supply_min": [3.0, "V", "Minimum operating supply 3.0 V."],
+    "supply_max": [3.6, "V", "Maximum operating supply 3.6 V."],
+    "signal_max": [3.6, "V", "Maximum operating input voltage for SDA and SCL 3.6 V."],
+    "vih": [2.3, "V", "I2C VIH 2.3 V."],
+    "vil": [0.8, "V", "I2C VIL 0.8 V."],
+    "vol": [0.4, "V", "I2C VOL 0.4 V."],
+    "sink": [3.0, "mA", "I2C IOL 3.0 mA at VOL 0.4 V."],
+    "speed": [100, "kHz", "Maximum I2C speed 100 kHz."],
+    "rise": [1000, "ns", "I2C maximum rise time 1000 ns."]
+  },
+  "controller": {
+    "controller": [true, "", "I2C controller mode supported."],
+    "seven_bit": [true, "", "I2C 7-bit addressing is supported."]
+  },
+  "target": {
+    "target": [true, "", "I2C target mode supported."],
+    "address": ["0x42", "", "I2C fixed 7-bit address 0x42."]
+  },
+  "low_voltage": {
+    "supply_min": [1.65, "V", "Minimum operating supply 1.65 V."],
+    "supply_max": [1.95, "V", "Maximum operating supply 1.95 V."],
+    "signal_max": [1.95, "V", "Maximum operating input voltage for SDA and SCL 1.95 V."],
+    "vih": [1.25, "V", "I2C VIH 1.25 V."]
+  },
+  "adapter": {
+    "bidirectional": [true, "", "Bidirectional I2C level translation on SDA and SCL."],
+    "i2c_translation": [true, "", "Bidirectional I2C level translation on SDA and SCL."],
+    "adapter_low_min": [1.65, "V", "Low side min 1.65 V."],
+    "adapter_low_max": [1.95, "V", "Low side max 1.95 V."],
+    "adapter_high_min": [3.0, "V", "High side min 3.0 V."],
+    "adapter_high_max": [3.6, "V", "High side max 3.6 V."],
+    "vih": [1.25, "V", "I2C VIH 1.25 V on both sides."],
+    "vil": [0.7, "V", "I2C VIL 0.7 V on both sides."],
+    "vol": [0.4, "V", "I2C VOL 0.4 V on both sides."],
+    "sink": [3.0, "mA", "I2C IOL 3.0 mA at VOL 0.4 V on both sides."],
+    "speed": [100, "kHz", "Maximum I2C speed 100 kHz."],
+    "rise": [1000, "ns", "I2C maximum rise time 1000 ns on both sides."]
+  }
+}
