@@ -38,15 +38,18 @@ class LlmClient:
         self.transport = transport or OpenAI(base_url=base_url, api_key=key, timeout=config.timeout_seconds, max_retries=0)
         self.sleeper = sleeper
         self.attempts = []
+        self.authentication_failed = False
 
     def call(self, messages: list[dict], schema: dict, *, kind: str = "primary") -> str:
         """Повертає завершений JSON-текст або безпечну технічну помилку.
 
         До кожної transport-спроби резервує worst-case model input/output.
         Retry дозволено тільки для timeout/429/5xx; refusal/обрив не
-        маскуються repair. Кожний отриманий response зберігає usage.
+        маскуються repair. Після 401/403 нові виклики цього клієнта блокуються.
         """
         from openai import APIConnectionError, APITimeoutError
+        if self.authentication_failed:
+            raise ValueError("provider_authentication: виклики припинено")
         payload = {"messages": messages, "response_format": schema}
         if self.tokens.count(canonical_json(payload)) + TOKEN_MARGIN + self.config.output_tokens > self.config.model_context_tokens:
             raise ValueError("context_overflow: запит не виконано")
@@ -62,6 +65,9 @@ class LlmClient:
                 self.budget.settle(reserved, None, None)
                 self.attempts.append(Attempt(kind=attempt_kind, status="transport_error",
                     seconds=time.perf_counter() - started, error=f"{type(error).__name__}; HTTP={status}"))
+                if status in (401, 403):
+                    self.authentication_failed = True
+                    raise ValueError(f"provider_authentication: HTTP={status}") from None
                 transient = isinstance(error, (APIConnectionError, APITimeoutError)) or status == 429 or (isinstance(status, int) and status >= 500)
                 if transient and retry < self.config.transport_retries:
                     self.sleeper(min(2 ** retry, 4))

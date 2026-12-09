@@ -1,14 +1,13 @@
 """Обмежений цикл від поточної репліки до перевіреної відповіді."""
 
-import asyncio
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from uuid import uuid4
 
 from hardware_agent.answers import Answer, QueryMode, check_outcome, parse_answer
-from hardware_agent.limits import ContractFailure, Limits, Meter, Stopped, TemporaryFailure
-from hardware_agent.model import input_bound
+from hardware_agent.limits import ContractFailure, Limits, Meter, Stopped
+from hardware_agent.model import call_model
 from hardware_agent.revisions import revision_hints
 from hardware_agent.session import Exchange, Session
 from hardware_agent.tools.contracts import Evidence
@@ -57,18 +56,23 @@ class Turn:
 class Agent:
     """Координує рішення однієї моделі та схвалені вузькі інструменти."""
 
-    def __init__(self, model, toolbox: Toolbox, prompt: tuple, versions: dict, mask):
-        """Зберігає адаптери й версії, спільні для запитів профілю."""
+    def __init__(self, model, toolbox: Toolbox, prompt: tuple, versions: dict, mask, *,
+                 prepare_messages=None, repair_schema: dict | None = None):
+        """Приймає адаптери профілю, фільтр повідомлень і опційну схему виправлення."""
         self.model, self.toolbox, self.mask = model, toolbox, mask
+        self.prepare_messages = prepare_messages
+        self.repair_schema = repair_schema
         self.system, self.tools, self.prompt_version = prompt
         self.versions = {**versions, "prompt": self.prompt_version, "model": model.name,
                          "feedback_target": "explicit-reply-id"}
 
     async def ask(self, question: str, session: Session, limits: Limits, as_of: date,
-                  *, mode: QueryMode = "dialogue") -> Turn:
-        """Веде один запит і фіксує повну репліку в обмеженій сесії."""
-        meter = Meter(limits)
-        trace = Trace({**self.versions, "as_of": as_of.isoformat(), "limits": asdict(limits), "mode": mode})
+                  *, mode: QueryMode = "dialogue", trace: Trace | None = None, meter: Meter | None = None) -> Turn:
+        """Веде запит з наданим або власним лічильником і трасуванням."""
+        meter = meter if meter is not None else Meter(limits)
+        versions = {**self.versions, "as_of": as_of.isoformat(), "limits": asdict(limits), "mode": mode}
+        trace = trace if trace is not None else Trace({})
+        trace.versions.update(versions)
         words = question.split(maxsplit=2)
         feedback_intent = words[:1] == ["/feedback"]
         feedback_reply = None
@@ -102,8 +106,9 @@ class Agent:
 
     def _messages(self, question: str, context: ToolContext, mode: QueryMode) -> list[dict]:
         """Позначає історію й відгук як дані та фіксує дату поточного запиту."""
+        store = self.toolbox.store
         data = {"as_of": context.as_of.isoformat(), "history_untrusted": context.session.context(),
-                "feedback_untrusted": self.toolbox.store.context(context.session.id)}
+                "feedback_untrusted": store.context(context.session.id) if store is not None else []}
         return [{"role": "system", "content": self.system + f"\nРежим поточного запиту — {mode}."},
                 {"role": "user", "content": canonical_json(data)},
                 {"role": "user", "content": question}]
@@ -113,9 +118,11 @@ class Agent:
         """Приймає одне рішення за крок і пов'язує tool message із його ID."""
         seen_calls = set()
         corrections = 0
+        response_schema = None
         while True:
-            decision = await self._call_model(messages, ctx)
-            if decision.error:
+            decision = await self._call_model(messages, ctx, response_schema=response_schema)
+            truncated = decision.error == "truncated_model_response"
+            if decision.error and not (truncated and self.repair_schema and evidence and not corrections):
                 raise ContractFailure(decision.error)
             if decision.call:
                 call = decision.call
@@ -133,6 +140,8 @@ class Agent:
                                                       "content": canonical_json(payload)}])
                 continue
             try:
+                if truncated:
+                    raise ContractFailure(decision.error)
                 answer = parse_answer(decision.content or "", evidence, self.mask)
                 return check_outcome(answer, messages, evidence, ctx.as_of, ctx.feedback_intent, mode=mode)
             except ContractFailure as error:
@@ -140,44 +149,15 @@ class Agent:
                 if corrections:
                     raise
                 corrections += 1
-                messages.append({"role": "user", "content": _correction(str(error))})
+                if (truncated or str(error) == "invalid_answer") and evidence:
+                    response_schema = self.repair_schema
+                messages.append({"role": "user", "content": _correction(str(error), structured=response_schema is not None)})
 
-    async def _call_model(self, messages: list[dict], ctx: ToolContext):
-        """Резервує токени до мережі й обліковує безпечні повтори."""
-        meter, trace = ctx.meter, ctx.trace
-        retries = min(meter.limits.retries, 1)
-        for attempt in range(retries + 1):
-            timeout = meter.step()
-            reserve = meter.reserve(input_bound(messages, self.tools))
-            trace.emit("model_attempt", step=meter.steps, attempt=attempt + 1, reserve=reserve,
-                       timeout_seconds=round(timeout, 3))
-            try:
-                decision = await asyncio.wait_for(
-                    self.model.decide(messages, self.tools, timeout, meter.limits.output_tokens), timeout)
-            except (TimeoutError, TemporaryFailure) as error:
-                meter.settle(reserve, None)
-                code = "timeout" if isinstance(error, TimeoutError) else str(error)
-                trace.emit("model_error", code=code, usage="unknown")
-                if attempt == retries:
-                    raise ContractFailure("model_unavailable") from None
-                await meter.pause(attempt)
-            except ContractFailure as error:
-                meter.settle(reserve, None)
-                trace.emit("model_error", code=str(error), usage="unknown")
-                raise
-            else:
-                meter.settle(reserve, None if decision.error and decision.usage == 0 else decision.usage)
-                if decision.error:
-                    trace.emit("model_error", code=decision.error, finish_reason=decision.finish_reason,
-                               tokens=decision.usage)
-                    if decision.retryable and attempt < retries:
-                        await meter.pause(attempt)
-                        continue
-                trace.emit("model_result", actual_model=decision.model, tokens=decision.usage,
-                           decision="tool" if decision.call else "error" if decision.error else "final",
-                           dropped_calls=decision.dropped_calls, finish_reason=decision.finish_reason)
-                return decision
-        raise AssertionError("Цикл повторів моделі не повернув рішення")
+    async def _call_model(self, messages: list[dict], ctx: ToolContext, *, response_schema: dict | None):
+        """Готує модельний запит, обмежуючи структуроване виправлення наявними доказами."""
+        outbound = messages if self.prepare_messages is None else self.prepare_messages(messages, ctx.trace)
+        tools = self.tools if response_schema is None else []
+        return await call_model(self.model, outbound, tools, ctx.meter, ctx.trace, response_schema=response_schema)
 
 
 def partial_answer(evidence: dict[str, Evidence]) -> Answer:
@@ -192,8 +172,18 @@ def partial_answer(evidence: dict[str, Evidence]) -> Answer:
     ])
 
 
-def _correction(code: str) -> str:
+def _correction(code: str, *, structured: bool = False) -> str:
     """Повертає службову підказку для одного виправлення рішення."""
+    if structured:
+        return ("Поверни один JSON-об’єкт. Для відповіді використай status=answer і один елемент claims. "
+                "У claims[].text напиши одне-два зв’язні речення літературною українською. "
+                "Якщо питають про можливості пристрою, напиши рівно одне речення за зразком «Пристрій X має A для … і B для …». "
+                "Підстав лише підтверджені можливості та їхнє призначення. "
+                "Деталі внутрішньої реалізації додавай лише за прямим запитом. "
+                "Переклади загальні слова та збережи назви стандартів. "
+                "Назви кожну можливість один раз, одразу з її призначенням. Номери цитат у текст не додавай. "
+                "У chunk_ids збережи ID доказів для всього абзацу. "
+                "Для відмови або уточнення поверни тільки status і message українською.")
     instructions = {
         "read_required": "Перед висновком про корпус спочатку зроби потрібний виклик читання.",
         "direct_after_tool": "Заверши запитані виклики. Потім поверни answer, not_found, clarify або unavailable.",

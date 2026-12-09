@@ -74,10 +74,20 @@ class Evidence(StrictRecord):
     page_end: int | None = Field(default=None, ge=1)
 
 
+class SearchTimings(StrictRecord):
+    """Тривалості та лічильники локального пошуку без вмісту запиту."""
+
+    search_ms: float = Field(ge=0)
+    rerank_ms: float | None = Field(default=None, ge=0)
+    embedding_calls: int = Field(default=0, ge=0)
+    rerank_candidates: int = Field(default=0, ge=0)
+
+
 class SearchResult(StrictRecord):
     """Обмежений список результатів retrieval."""
 
     hits: list[Evidence] = Field(max_length=20)
+    timings: SearchTimings | None = None
 
 
 class MetadataResult(StrictRecord):

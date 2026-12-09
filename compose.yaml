@@ -1,0 +1,61 @@
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:${HW4_API_PORT:-8000}:8000"
+    environment:
+      HW4_API_KEYS: ${HW4_API_KEYS:?Задайте випадковий HW4_API_KEYS у локальному .env}
+      HW4_API_PORT: ${HW4_API_PORT:-8000}
+      HW4_WEB_USERNAME: ${HW4_WEB_USERNAME:-}
+      HW4_WEB_PASSWORD_HASH: ${HW4_WEB_PASSWORD_HASH:-}
+      HW4_WEB_ORIGIN: ${HW4_WEB_ORIGIN:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
+      HW4_REDIS_URL: redis://redis:6379/0
+      HW4_OLLAMA_HOST: ${HW4_OLLAMA_HOST:-host.docker.internal}
+      HW4_OLLAMA_PORT: ${HW4_OLLAMA_PORT:-11434}
+      HW4_OLLAMA_MODEL: ${HW4_OLLAMA_MODEL:-qwen3:8b}
+      HW4_AS_OF: ${HW4_AS_OF:-}
+      HW4_CACHE_ENABLED: ${HW4_CACHE_ENABLED:-true}
+      HW4_CACHE_TTL_SECONDS: ${HW4_CACHE_TTL_SECONDS:-300}
+      HW4_RATE_WINDOW_SECONDS: ${HW4_RATE_WINDOW_SECONDS:-60}
+      HW4_REQUESTS_PER_WINDOW: ${HW4_REQUESTS_PER_WINDOW:-40}
+      HW4_DAILY_TOKENS: ${HW4_DAILY_TOKENS:-1200000}
+      HW4_MAX_ACTIVE: ${HW4_MAX_ACTIVE:-4}
+      HW4_MAX_WAITING: ${HW4_MAX_WAITING:-8}
+      HW4_QUEUE_TIMEOUT_SECONDS: ${HW4_QUEUE_TIMEOUT_SECONDS:-15}
+      HW4_COMPACT_ANSWER: ${HW4_COMPACT_ANSWER:-false}
+      HW4_MAX_JOBS: ${HW4_MAX_JOBS:-12}
+      HW4_JOB_TTL_SECONDS: ${HW4_JOB_TTL_SECONDS:-86400}
+      HW4_NAMESPACE: ${HW4_NAMESPACE:-hw4:v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/hw2/processed:/app/data/hw2/processed:ro
+      - ./.rag/models:/app/.rag/models:ro
+      - ./.rag/hw3:/app/.rag/hw3
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - hw4-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+volumes:
+  hw4-redis:
