@@ -3,6 +3,7 @@
 import json
 import logging
 from collections import Counter, deque
+from collections.abc import Callable
 from time import monotonic
 
 from hardware_agent.trace import Trace
@@ -24,10 +25,11 @@ SAFE_FIELDS = frozenset({
 class Observability:
     """Збирає обмежені агрегати, журнал запитів і спрацювання алерту."""
 
-    def __init__(self, *, clock=monotonic, log=logger):
-        """Ініціалізує лічильники, огляд затримок і вікно помилок провайдера."""
+    def __init__(self, *, clock=monotonic, log=logger, notify: Callable[[dict], None] | None = None):
+        """Ініціалізує метрики, вікно помилок і необов’язковий канал алерту."""
         self.clock = clock
         self.log = log
+        self.notify = notify
         self.counts = Counter()
         self.latencies = deque(maxlen=2048)
         self.job_latencies = deque(maxlen=2048)
@@ -95,7 +97,7 @@ class Observability:
                                "budget_tokens_charged": self.counts["budget_tokens_charged"]}}
 
     def _handle_failure(self, trace_id: str) -> None:
-        """Записує один алерт за вікно, коли досягнуто порога остаточних збоїв."""
+        """Записує алерт і планує доставку раз на вікно після досягнення порога."""
         now = self.clock()
         while self.failures and self.failures[0] < now - ALERT_WINDOW_SECONDS:
             self.failures.popleft()
@@ -107,6 +109,8 @@ class Observability:
                  "window_seconds": ALERT_WINDOW_SECONDS, "trace_id": trace_id,
                  "operator_action": "Перевірити доступність провайдера й останні trace."}
         self.log.warning("%s", json.dumps(alert, ensure_ascii=False, separators=(",", ":")))
+        if self.notify is not None:
+            self.notify(alert)
 
 
 def _latency_summary(latencies: deque) -> dict:

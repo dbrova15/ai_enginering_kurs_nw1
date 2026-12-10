@@ -8,6 +8,7 @@ from time import monotonic
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from hardware_agent.answer_repair import AnswerRepair
 from hardware_agent.cli import CONTRACT_DIRECTORY, PROMPT_DIRECTORY
 from hardware_agent.answers import Answer
 from hardware_agent.corpus import load_profile
@@ -27,16 +28,17 @@ from .admission import Admission, Reservation
 from .cache import AnswerCache
 from .config import Settings
 from .contracts import AnswerBody, ApiFailure, AskResponse, Citation, HistoryExchange
-from .conversation import TEXT_REPAIR_SCHEMA, conversation_prompt, conversation_session, conversation_tools
+from .conversation import conversation_prompt, conversation_repair, conversation_session, conversation_tools
 from .guardrails import (BlockedInput, CheckedText, check_question, filtered_evidence, filtered_search,
                          mask_payload, mask_text, prepared_messages)
 from .jobs import Jobs
 from .observability import Observability
 from .providers import cloud_models
+from .telegram_alerts import TelegramAlerts
 
 
 READ_TOOLS = frozenset({"search_corpus", "get_source_metadata"})
-GUARD_VERSION = 1
+GUARD_VERSION = 2
 COMPACT_ANSWER_GUIDANCE = (
     "Фінальний JSON має бути коротким. Для простого питання достатньо одного твердження з одним доказом. "
     "Для кількох фактів або редакцій залиш тільки твердження, потрібні для відповіді й дотримання правил цитування. "
@@ -56,6 +58,7 @@ class Execution:
     started: bool = False
     session: Session | None = None
     browser: bool = False
+    repair: AnswerRepair | None = None
 
 
 class SerializedSearch:
@@ -92,15 +95,22 @@ class Runtime:
         self.protected_mask, self.search = protected_mask, search
         self.limits = limits or Limits()
         self.admission, self.cache, self.jobs = Admission(redis, settings), AnswerCache(redis, settings), Jobs(redis, settings)
-        self.obs = Observability()
+        self.telegram = (TelegramAlerts(settings.telegram_api, settings.telegram_chat_id)
+                         if settings.telegram_api and settings.telegram_chat_id else None)
+        self.obs = Observability(notify=self.telegram.schedule if self.telegram else None)
         self.slots = asyncio.Semaphore(settings.max_active)
 
     async def close(self) -> None:
-        """Закриває retrieval-процес і клієнтів API незалежно від порядку помилок."""
-        resources = [self.redis.aclose(), *(model.close() for model in self.models.values())]
-        if self.search is not None:
-            resources.append(self.search.close())
-        await asyncio.gather(*resources)
+        """Знімає мітки задач перед закриттям Redis і звільняє процес пошуку та клієнтів."""
+        try:
+            await self.jobs.close()
+        finally:
+            resources = [self.redis.aclose(), *(model.close() for model in self.models.values())]
+            if self.search is not None:
+                resources.append(self.search.close())
+            if self.telegram is not None:
+                resources.append(self.telegram.close())
+            await asyncio.gather(*resources)
 
     def check(self, question: str, trace: Trace) -> CheckedText:
         """Перевіряє недовірений ввід до його передачі моделі або задачі."""
@@ -119,8 +129,9 @@ class Runtime:
         return checked
 
     async def prepare(self, owner: str, question: CheckedText, model, trace: Trace,
-                      *, history: list[HistoryExchange] | None = None, browser: bool = False) -> Execution:
-        """Готує ізольований контекст і резерв або використовує кеш самостійного запиту."""
+                      *, history: list[HistoryExchange] | None = None, browser: bool = False,
+                      repair: AnswerRepair | None = None) -> Execution:
+        """Готує ізольований контекст, політику відповіді й резерв або бере відповідь з кешу."""
         as_of = self.settings.as_of or datetime.now(UTC).date()
         trace.versions["as_of"] = as_of.isoformat()
         provider = getattr(model, "provider", "ollama")
@@ -132,6 +143,9 @@ class Runtime:
                     "date": as_of.isoformat(), "limits": asdict(self.limits), "prompt": self.prompt[2]}
         if browser:
             identity["prompt"] = conversation_prompt(self.prompt, None, browser=True)[2]
+            repair = conversation_repair(provider)
+        elif repair is not None:
+            identity["answer_repair"] = digest(asdict(repair))
         key = None if history else self.cache.key(owner, question.text, identity)
         cached = None if key is None or question.masked else await self.cache.get(key)
         if cached and cached.answer.status == "answer" and not cached.partial:
@@ -142,7 +156,7 @@ class Runtime:
         if session is not None:
             trace.emit("history", history_count=len(session.exchanges))
         lease = await self.admission.reserve(owner, trace.run_id, self.limits.tokens)
-        return Execution(question, key, None, lease, session=session, browser=browser)
+        return Execution(question, key, None, lease, session=session, browser=browser, repair=repair)
 
     async def execute(self, prepared: Execution, model, trace: Trace) -> AskResponse:
         """Виконує запит, валідує відповідь і уточнює резерв також при скасуванні."""
@@ -203,13 +217,9 @@ class Runtime:
             session = prepared.session or Session()
             toolbox = conversation_tools(self.toolbox, prepared.question.text, session, browser=prepared.browser,
                                          pdf_variants=self.pdf_variants)
-            repair_schema = None
-            if prepared.browser:
-                repair_schema = (TEXT_REPAIR_SCHEMA if trace.versions.get("provider") == "ollama"
-                                 else {"type": "json_object"})
             prompt = conversation_prompt(self.prompt, session, browser=prepared.browser)
             agent = Agent(model, toolbox, prompt, self.identity,
-                          mask_answer, prepare_messages=prepared_messages, repair_schema=repair_schema)
+                          mask_answer, prepare_messages=prepared_messages, repair=prepared.repair)
             return await agent.ask(prepared.question.text, session, self.limits, as_of, mode="corpus",
                                    trace=trace, meter=meter)
         finally:

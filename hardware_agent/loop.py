@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from uuid import uuid4
 
+from hardware_agent.answer_repair import AnswerRepair
 from hardware_agent.answers import Answer, QueryMode, check_outcome, parse_answer
 from hardware_agent.limits import ContractFailure, Limits, Meter, Stopped
 from hardware_agent.model import call_model
@@ -57,11 +58,11 @@ class Agent:
     """Координує рішення однієї моделі та схвалені вузькі інструменти."""
 
     def __init__(self, model, toolbox: Toolbox, prompt: tuple, versions: dict, mask, *,
-                 prepare_messages=None, repair_schema: dict | None = None):
-        """Приймає адаптери профілю, фільтр повідомлень і опційну схему виправлення."""
+                 prepare_messages=None, repair: AnswerRepair | None = None):
+        """Приймає адаптери, фільтр повідомлень і необов’язковий структурований повтор."""
         self.model, self.toolbox, self.mask = model, toolbox, mask
         self.prepare_messages = prepare_messages
-        self.repair_schema = repair_schema
+        self.repair = repair
         self.system, self.tools, self.prompt_version = prompt
         self.versions = {**versions, "prompt": self.prompt_version, "model": model.name,
                          "feedback_target": "explicit-reply-id"}
@@ -87,7 +88,7 @@ class Agent:
                 answer = Answer(status="clarify", message="Вкажіть ID відповіді та оцінку або текст виправлення.")
             else:
                 messages = self._messages(question, context, mode)
-                answer = await self._run(messages, evidence, context, mode)
+                answer = await self._run(question, messages, evidence, context, mode)
         except (Stopped, ContractFailure) as stop:
             reason = str(stop)
             if reason == "access_denied":
@@ -113,18 +114,28 @@ class Agent:
                 {"role": "user", "content": canonical_json(data)},
                 {"role": "user", "content": question}]
 
-    async def _run(self, messages: list[dict], evidence: dict[str, Evidence], ctx: ToolContext,
+    async def _run(self, question: str, messages: list[dict], evidence: dict[str, Evidence], ctx: ToolContext,
                    mode: QueryMode) -> Answer:
         """Приймає одне рішення за крок і пов'язує tool message із його ID."""
         seen_calls = set()
-        corrections = 0
-        response_schema = None
+        corrected = False
+        structured_first_attempt = False
         while True:
-            decision = await self._call_model(messages, ctx, response_schema=response_schema)
+            repair = self.repair if evidence and not corrected else None
+            first_answer = repair is not None and repair.structure_first_answer and not structured_first_attempt
+            if first_answer:
+                structured_first_attempt = True
+                ctx.trace.emit("answer_attempt", decision="structured_first")
+                decision = await self._call_model(repair.messages(question, messages, evidence, ctx.as_of), ctx,
+                                                  response_schema=repair.response_format)
+            else:
+                decision = await self._call_model(messages, ctx)
             truncated = decision.error == "truncated_model_response"
-            if decision.error and not (truncated and self.repair_schema and evidence and not corrections):
+            if decision.error and not (truncated and repair is not None):
                 raise ContractFailure(decision.error)
             if decision.call:
+                if first_answer:
+                    raise ContractFailure("invalid_model_decision")
                 call = decision.call
                 if call.id in seen_calls:
                     raise ContractFailure("duplicate_call_id")
@@ -142,22 +153,54 @@ class Agent:
             try:
                 if truncated:
                     raise ContractFailure(decision.error)
-                answer = parse_answer(decision.content or "", evidence, self.mask)
-                return check_outcome(answer, messages, evidence, ctx.as_of, ctx.feedback_intent, mode=mode)
+                answer = self._validate_answer(decision.content, messages, evidence, ctx, mode)
+                if first_answer and answer.status == "not_found":
+                    ctx.trace.emit("answer_attempt", decision="search_fallback")
+                    messages.append({"role": "user", "content":
+                                     "Звір, чи додатковий пошук дасть потрібні докази. "
+                                     "Якщо уточнити результат неможливо, поверни фінальну відповідь."})
+                    continue
+                return answer
             except ContractFailure as error:
-                ctx.trace.emit("answer_error", code=str(error))
-                if corrections:
+                code = str(error)
+                ctx.trace.emit("answer_error", code=code)
+                if corrected:
                     raise
-                corrections += 1
-                if (truncated or str(error) == "invalid_answer") and evidence:
-                    response_schema = self.repair_schema
-                messages.append({"role": "user", "content": _correction(str(error), structured=response_schema is not None)})
+                if repair is not None and code in {"truncated_model_response", "invalid_answer"}:
+                    return await self._repair_answer(repair, question, messages, evidence, ctx, mode)
+                corrected = True
+                messages.append({"role": "user", "content": _correction(code)})
 
-    async def _call_model(self, messages: list[dict], ctx: ToolContext, *, response_schema: dict | None):
-        """Готує модельний запит, обмежуючи структуроване виправлення наявними доказами."""
+    async def _repair_answer(self, repair: AnswerRepair, question: str, messages: list[dict],
+                             evidence: dict[str, Evidence], ctx: ToolContext, mode: QueryMode) -> Answer:
+        """Один раз генерує відповідь без інструментів і перевіряє вихідні докази."""
+        outbound = repair.messages(question, messages, evidence, ctx.as_of)
+        ctx.trace.emit("answer_attempt", decision="structured_repair")
+        decision = await self._call_model(outbound, ctx, response_schema=repair.response_format,
+                                          allow_transport_retry=repair.allow_transport_retry)
+        if decision.error:
+            raise ContractFailure(decision.error)
+        try:
+            if decision.call:
+                raise ContractFailure("invalid_model_decision")
+            return self._validate_answer(decision.content, messages, evidence, ctx, mode)
+        except ContractFailure as error:
+            ctx.trace.emit("answer_error", code=str(error))
+            raise
+
+    def _validate_answer(self, content: str | None, messages: list[dict], evidence: dict[str, Evidence],
+                         ctx: ToolContext, mode: QueryMode) -> Answer:
+        """Застосовує однакову валідацію схеми, цитат і статусу до обох спроб."""
+        answer = parse_answer(content or "", evidence, self.mask)
+        return check_outcome(answer, messages, evidence, ctx.as_of, ctx.feedback_intent, mode=mode)
+
+    async def _call_model(self, messages: list[dict], ctx: ToolContext, *, response_schema: dict | None = None,
+                          allow_transport_retry: bool = True):
+        """Готує запит до моделі й вимикає інструменти під час генерації за схемою."""
         outbound = messages if self.prepare_messages is None else self.prepare_messages(messages, ctx.trace)
         tools = self.tools if response_schema is None else []
-        return await call_model(self.model, outbound, tools, ctx.meter, ctx.trace, response_schema=response_schema)
+        return await call_model(self.model, outbound, tools, ctx.meter, ctx.trace, response_schema=response_schema,
+                                allow_transport_retry=allow_transport_retry)
 
 
 def partial_answer(evidence: dict[str, Evidence]) -> Answer:
@@ -172,18 +215,8 @@ def partial_answer(evidence: dict[str, Evidence]) -> Answer:
     ])
 
 
-def _correction(code: str, *, structured: bool = False) -> str:
+def _correction(code: str) -> str:
     """Повертає службову підказку для одного виправлення рішення."""
-    if structured:
-        return ("Поверни один JSON-об’єкт. Для відповіді використай status=answer і один елемент claims. "
-                "У claims[].text напиши одне-два зв’язні речення літературною українською. "
-                "Якщо питають про можливості пристрою, напиши рівно одне речення за зразком «Пристрій X має A для … і B для …». "
-                "Підстав лише підтверджені можливості та їхнє призначення. "
-                "Деталі внутрішньої реалізації додавай лише за прямим запитом. "
-                "Переклади загальні слова та збережи назви стандартів. "
-                "Назви кожну можливість один раз, одразу з її призначенням. Номери цитат у текст не додавай. "
-                "У chunk_ids збережи ID доказів для всього абзацу. "
-                "Для відмови або уточнення поверни тільки status і message українською.")
     instructions = {
         "read_required": "Перед висновком про корпус спочатку зроби потрібний виклик читання.",
         "direct_after_tool": "Заверши запитані виклики. Потім поверни answer, not_found, clarify або unavailable.",

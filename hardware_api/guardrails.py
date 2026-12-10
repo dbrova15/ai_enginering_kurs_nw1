@@ -9,7 +9,12 @@ from hardware_agent.tools.contracts import Evidence, SearchArgs
 from hardware_agent.trace import Trace
 
 
-PHONE = re.compile(r"(?<![\w+])(?:\+380|00380)(?:[ \t().-]*[0-9]){9}(?![0-9])")
+PHONE = re.compile(
+    r"(?<![\w+])(?:"
+    r"(?:\+380|00380)(?:[ \t().-]*[0-9]){9}(?![0-9])"
+    r"|(?:0[1-9][0-9]|\(0[1-9][0-9]\))[ \t.-]*[0-9]{3}[ \t.-]*[0-9]{2}[ \t.-]*[0-9]{2}(?!\w)"
+    r")"
+)
 EMAIL = re.compile(r"(?<![\w@])[\w.+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![\w@])", re.IGNORECASE)
 LABELED_TAX_ID = re.compile(
     r"(?P<label>\b(?:ІПН|РНОКПП|tax[ \t]+(?:id|number))[ \t]*[:=№-]?[ \t]*)(?P<number>[0-9]{10})(?![0-9])",
@@ -62,10 +67,10 @@ def _mask_tax_id(match: re.Match[str]) -> str:
 
 
 def mask_text(text: str) -> str:
-    """Приховує телефони, пошту й ІПН, зберігаючи решту вхідного тексту."""
-    text = PHONE.sub("[телефон]", text)
+    """Приховує телефони, пошту й ІПН, надаючи пріоритет явно позначеному ІПН."""
     text = EMAIL.sub("[email]", text)
     text = LABELED_TAX_ID.sub(r"\g<label>[ІПН]", text)
+    text = PHONE.sub("[телефон]", text)
     return TAX_ID.sub(_mask_tax_id, text)
 
 

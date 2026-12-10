@@ -16,6 +16,21 @@ class GuardrailTests(unittest.TestCase):
         )
         self.assertEqual(mask_text("00380 00 000 00 00"), "[телефон]")
 
+    def test_masks_national_phone_formats(self):
+        """Позначає всі три національні формати як PII до обробки запиту."""
+        for phone in ("067 123 45 67", "(067) 123-45-67", "0671234567"):
+            with self.subTest(phone=phone):
+                checked = check_question(f"Телефон: {phone}.")
+                self.assertEqual(checked.text, "Телефон: [телефон].")
+                self.assertTrue(checked.masked)
+
+    def test_distinguishes_national_phone_from_identifiers(self):
+        """Зберігає межі технічних ідентифікаторів та мітку явно заданого ІПН."""
+        identifiers = "Моделі STM0671234567, 0671234567ABC і серія 06712345678."
+        self.assertEqual(mask_text(identifiers), identifiers)
+        self.assertEqual(mask_text("ІПН: 0671234567"), "ІПН: [ІПН]")
+        self.assertEqual(mask_text("0671234567@example.org"), "[email]")
+
     def test_masks_nested_payload(self):
         """Маскує рядки та числові PII, зберігаючи структуру й технічні значення."""
         sample = {"claims": [{"text": "test@example.org"}, {"value": 1000000000}, {"value": 3.3}]}

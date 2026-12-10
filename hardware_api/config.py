@@ -1,6 +1,7 @@
 """Параметри API та перевірка довіреної конфігурації процесу."""
 
 import os
+import re
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -24,6 +25,8 @@ class Settings(BaseModel):
     openai_model: str | None = None
     openrouter_api_key: SecretStr | None = None
     openrouter_model: str | None = None
+    telegram_api: SecretStr | None = None
+    telegram_chat_id: str | None = Field(default=None, pattern=r"^(?:-?[0-9]+|@[A-Za-z0-9_]+)$")
     redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
     ollama_host: Literal["127.0.0.1", "localhost", "host.docker.internal"] = "127.0.0.1"
     ollama_port: int = Field(default=11434, ge=1, le=65535)
@@ -34,7 +37,7 @@ class Settings(BaseModel):
     rate_window_seconds: int = Field(default=60, ge=1, le=3600)
     daily_tokens: int = Field(default=1_200_000, gt=0)
     cache_enabled: bool = True
-    cache_ttl_seconds: int = Field(default=300, ge=1, le=86_400)
+    cache_ttl_seconds: int = Field(default=600, ge=1, le=86_400)
     max_active: int = Field(default=4, ge=1, le=32)
     max_waiting: int = Field(default=8, ge=0, le=100)
     queue_timeout_seconds: float = Field(default=15, gt=0, le=120)
@@ -54,6 +57,16 @@ class Settings(BaseModel):
             raise ValueError("Ключі мають містити 24–160 ASCII-літер або цифр")
         return keys
 
+    @field_validator("telegram_api")
+    @classmethod
+    def validate_telegram_api(cls, token: SecretStr | None) -> SecretStr | None:
+        """Ігнорує заповнювач прикладу й перевіряє безпечний для URL формат токена."""
+        if token is None or token.get_secret_value() == "****":
+            return None
+        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token.get_secret_value()):
+            raise ValueError("TELEGRAM_API має містити токен бота від BotFather")
+        return token
+
     @model_validator(mode="after")
     def validate_web(self) -> "Settings":
         """Вимагає повний обліковий запис і точний дозволений origin."""
@@ -70,12 +83,13 @@ class Settings(BaseModel):
 
     @classmethod
     def from_environment(cls) -> "Settings":
-        """Зчитує параметри ДЗ4 і серверну конфігурацію хмарних провайдерів."""
+        """Зчитує параметри ДЗ4, налаштування хмарних провайдерів і доставки алертів."""
+        telegram = ("telegram_api", "telegram_chat_id")
         values = {name: os.environ[f"HW4_{name.upper()}"] for name in cls.model_fields
-                  if os.environ.get(f"HW4_{name.upper()}")}
+                  if name not in telegram and os.environ.get(f"HW4_{name.upper()}")}
         if "api_keys" in values:
             values["api_keys"] = tuple(key.strip() for key in values["api_keys"].split(","))
-        for name in ("openai_api_key", "openai_model", "openrouter_api_key", "openrouter_model"):
+        for name in ("openai_api_key", "openai_model", "openrouter_api_key", "openrouter_model", *telegram):
             if value := os.getenv(name.upper(), "").strip():
                 values[name] = value
         values.setdefault("web_origin", f"http://127.0.0.1:{os.getenv('HW4_API_PORT') or '8000'}")

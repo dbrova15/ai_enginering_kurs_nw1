@@ -89,7 +89,8 @@ class BrowserSessionTests(Hw4ApiCase):
 
     async def check_provider_requests(self, cloud):
         """Перевіряє повтори за провайдером і окремий API-ключ."""
-        async with self.client(providers=cloud, **self.options) as (client, _, local):
+        async with self.client(providers=cloud, **self.options) as (client, runtime, local):
+            runtime.limits = replace(runtime.limits, tokens=16_000)
             client.headers.pop("X-API-Key")
             login = await self.login(client)
             self.assertEqual(login.json()["providers"], ["ollama", "openai", "openrouter"])

@@ -50,16 +50,20 @@ class LocalModel:
         self.failure = failure
         self.received = []
 
-    async def decide(self, messages, _tools, _timeout, _max_tokens) -> Decision:
-        """Пропонує пошук і потім цитує дозволений доказ із поточного діалогу."""
+    async def decide(self, messages, _tools, _timeout, _max_tokens, *, response_schema=None) -> Decision:
+        """Повертає цитований результат із діалогу або структурованого контексту."""
         self.received.append(messages)
         await asyncio.sleep(0.005)
         if self.failure:
             raise TemporaryFailure(self.failure)
-        question = messages[2]["content"]
-        if messages[-1]["role"] != "tool":
-            return Decision(7, self.name, Call("test-call", "search_corpus", json.dumps({"query": question})))
-        hits = json.loads(messages[-1]["content"])["untrusted_hits"]
+        if response_schema is not None:
+            evidence = json.loads(messages[-1]["content"])
+            question, hits = evidence["question"], evidence["untrusted_evidence"]
+        else:
+            question = messages[2]["content"]
+            if messages[-1]["role"] != "tool":
+                return Decision(7, self.name, Call("test-call", "search_corpus", json.dumps({"query": question})))
+            hits = json.loads(messages[-1]["content"])["untrusted_hits"]
         answer = {"status": "answer", "claims": [{"text": question, "chunk_ids": [hits[0]["chunk_id"]]}]}
         return Decision(10, self.name, content=json.dumps(answer), ttft_ms=1.2, input_tokens=7, output_tokens=3)
 

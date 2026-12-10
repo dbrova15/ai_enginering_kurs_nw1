@@ -8,6 +8,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, Path, Request, 
 from fastapi.responses import StreamingResponse
 from redis.exceptions import RedisError
 
+from hardware_agent.answer_repair import FULL_ANSWER_REPAIR
+
 from .admission import state_unavailable
 from .auth import COOKIE_NAME
 from .auth_routes import authorize_browser
@@ -77,12 +79,13 @@ async def ask(body: AskRequest, request: Request, owner: Annotated[str, Depends(
 @router.post("/ask/stream", response_class=StreamingResponse)
 async def ask_stream(body: StreamAskRequest, request: Request, x_api_key: Annotated[str | None, Header()] = None,
                      model=Depends(get_model)) -> StreamingResponse:
-    """Виконує перевірки до відкриття SSE, передає прогрес і один результат."""
+    """Відкриває SSE після перевірок і вмикає структурований повтор для API-ключа."""
     runtime, trace = get_runtime(request), request.state.trace
     owner, model = await stream_client(body, request, x_api_key, model)
     checked = runtime.check(body.question, trace)
-    prepared = await runtime.prepare(owner, checked, model, trace, history=body.history,
-                                     browser=COOKIE_NAME in request.cookies)
+    browser = COOKIE_NAME in request.cookies
+    prepared = await runtime.prepare(owner, checked, model, trace, history=body.history, browser=browser,
+                                     repair=None if browser else FULL_ANSWER_REPAIR)
     return ReservedStream(request, runtime, prepared, model)
 
 
@@ -195,13 +198,15 @@ async def _execute_job(runtime: Runtime, job: StoredJob, question, model) -> Non
             error = ErrorResponse(trace_id=trace.run_id, code=outcome, message="Не вдалося завершити задачу.")
             await runtime.jobs.transition(running, "failed", error=error)
         else:
-            outcome = response.answer.status
-            await runtime.jobs.transition(running, "succeeded", result=response)
+            saved = await runtime.jobs.transition(running, "succeeded", result=response)
+            outcome = response.answer.status if saved is not None else "interrupted"
     except ApiFailure as error:
         outcome = error.code
     finally:
-        runtime.jobs.release(job)
-        runtime.obs.finish(trace, outcome, source="job")
+        try:
+            await runtime.jobs.release(job)
+        finally:
+            runtime.obs.finish(trace, outcome, source="job")
 
 
 @router.get("/jobs/{job_id}", response_model=JobStatus)

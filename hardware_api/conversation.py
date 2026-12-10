@@ -5,6 +5,7 @@ from collections.abc import Callable
 from copy import copy
 from uuid import uuid4
 
+from hardware_agent.answer_repair import AnswerRepair
 from hardware_agent.answers import Answer
 from hardware_agent.session import Exchange, Session
 from hardware_agent.tools.contracts import Evidence, SearchArgs
@@ -32,6 +33,17 @@ BROWSER_ANSWER_GUIDANCE = (
     "Передавай зміст джерел своїми словами. У тексті не додавай номери цитат чи список джерел. "
     "Якщо названо модифікацію пристрою, збережи повну назву в пошуку й спирайся на докази саме про неї. "
     "Якщо таких доказів немає, поверни not_found."
+)
+BROWSER_REPAIR_GUIDANCE = (
+    "Поверни один JSON-об’єкт. Для відповіді використай status=answer і один елемент claims. "
+    "У claims[].text напиши одне-два зв’язні речення літературною українською. "
+    "Якщо питають про можливості пристрою, напиши рівно одне речення за зразком «Пристрій X має A для … і B для …». "
+    "Підстав лише підтверджені можливості та їхнє призначення. "
+    "Деталі внутрішньої реалізації додавай лише за прямим запитом. "
+    "Переклади загальні слова та збережи назви стандартів. "
+    "Назви кожну можливість один раз, одразу з її призначенням. Номери цитат у текст не додавай. "
+    "У chunk_ids збережи ID доказів для всього абзацу. "
+    "Для відмови або уточнення поверни тільки status і message українською."
 )
 _DEVICE = re.compile(r"(?<![\w-])[a-z]{2,}[a-z0-9]*\d[a-z0-9]*(?:-[a-z0-9]+)*(?![\w-])", re.IGNORECASE)
 _FOLLOWUP = re.compile(r"^а\s|\b(?:він|вона|воно|вони|його|її|їх|цей|ця|це|it|its|they)\b|^what about\b",
@@ -76,6 +88,12 @@ def _repair_format() -> dict:
 
 
 TEXT_REPAIR_SCHEMA = _repair_format()
+
+
+def conversation_repair(provider: str) -> AnswerRepair:
+    """Вибирає чинну форму структурованого повтору для браузерного провайдера."""
+    schema = TEXT_REPAIR_SCHEMA if provider == "ollama" else {"type": "json_object"}
+    return AnswerRepair(schema, BROWSER_REPAIR_GUIDANCE)
 
 
 def conversation_session(history: list[HistoryExchange], mask: Callable[[str], str]) -> Session:
