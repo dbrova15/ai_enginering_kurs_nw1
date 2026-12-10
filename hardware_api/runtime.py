@@ -101,7 +101,7 @@ class Runtime:
         self.slots = asyncio.Semaphore(settings.max_active)
 
     async def close(self) -> None:
-        """Знімає мітки задач до закриття Redis та звільняє решту клієнтів."""
+        """Знімає мітки задач перед закриттям Redis і звільняє процес пошуку та клієнтів."""
         try:
             await self.jobs.close()
         finally:
@@ -131,7 +131,7 @@ class Runtime:
     async def prepare(self, owner: str, question: CheckedText, model, trace: Trace,
                       *, history: list[HistoryExchange] | None = None, browser: bool = False,
                       repair: AnswerRepair | None = None) -> Execution:
-        """Готує контекст повтору й резерв або читає кеш відповідного режиму."""
+        """Готує ізольований контекст, політику відповіді й резерв або бере відповідь з кешу."""
         as_of = self.settings.as_of or datetime.now(UTC).date()
         trace.versions["as_of"] = as_of.isoformat()
         provider = getattr(model, "provider", "ollama")

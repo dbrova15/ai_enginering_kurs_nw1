@@ -156,7 +156,7 @@ def input_bound(messages: list[dict], tools: list[dict], response_schema: dict |
 
 async def call_model(model, messages: list[dict], tools: list[dict], meter: Meter, trace: Trace, *,
                      response_schema: dict | None = None, allow_transport_retry: bool = True) -> Decision:
-    """Резервує токени та застосовує мережевий retry, якщо його дозволено."""
+    """Резервує токени до мережі й обліковує дозволені повтори."""
     retries = min(meter.limits.retries, 1) if allow_transport_retry else 0
     options = {"response_schema": response_schema} if response_schema is not None else {}
     for attempt in range(retries + 1):

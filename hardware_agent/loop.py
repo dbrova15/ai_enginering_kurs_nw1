@@ -130,7 +130,8 @@ class Agent:
                                                   response_schema=repair.response_format)
             else:
                 decision = await self._call_model(messages, ctx)
-            if decision.error and not (decision.error == "truncated_model_response" and repair is not None):
+            truncated = decision.error == "truncated_model_response"
+            if decision.error and not (truncated and repair is not None):
                 raise ContractFailure(decision.error)
             if decision.call:
                 if first_answer:
@@ -150,7 +151,7 @@ class Agent:
                                                       "content": canonical_json(payload)}])
                 continue
             try:
-                if decision.error:
+                if truncated:
                     raise ContractFailure(decision.error)
                 answer = self._validate_answer(decision.content, messages, evidence, ctx, mode)
                 if first_answer and answer.status == "not_found":

@@ -83,7 +83,7 @@ class Settings(BaseModel):
 
     @classmethod
     def from_environment(cls) -> "Settings":
-        """Зчитує параметри ДЗ4, хмарних провайдерів і доставки алертів."""
+        """Зчитує параметри ДЗ4, налаштування хмарних провайдерів і доставки алертів."""
         telegram = ("telegram_api", "telegram_chat_id")
         values = {name: os.environ[f"HW4_{name.upper()}"] for name in cls.model_fields
                   if name not in telegram and os.environ.get(f"HW4_{name.upper()}")}
