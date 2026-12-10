@@ -1,19 +1,26 @@
 """Створення FastAPI та керування життєвим циклом спільних ресурсів."""
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
 from hardware_rag.config import ROOT
 
+from .auth import WebSessions
+from .auth_routes import router as auth_router
 from .config import Settings
 from .contracts import ApiFailure, ErrorResponse
 from .routes import router
 from .runtime import build_runtime
+
+
+WEB_ROOT = Path(__file__).resolve().with_name("web")
 
 
 class RequestTrace:
@@ -39,8 +46,10 @@ class RequestTrace:
             if message["type"] == "http.response.start":
                 started = True
                 state.setdefault("outcome", f"http_{message['status']}")
-                message = {**message, "headers": [*message.get("headers", []),
-                                                   (b"x-trace-id", trace.run_id.encode("ascii"))]}
+                headers = [*message.get("headers", []), (b"x-trace-id", trace.run_id.encode("ascii"))]
+                if scope["path"].startswith("/auth/"):
+                    headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
             await send(message)
 
         try:
@@ -64,7 +73,9 @@ def create_app(settings: Settings | None = None, *, builder=build_runtime) -> Fa
         """Відкриває один runtime після запуску та закриває після drain."""
         if settings is None:
             load_dotenv(ROOT / ".env")
-        app.state.runtime = await builder(settings if settings is not None else Settings.from_environment())
+        config = settings if settings is not None else Settings.from_environment()
+        app.state.runtime = await builder(config)
+        app.state.web_sessions = WebSessions(config, app.state.runtime.redis) if config.web_username else None
         try:
             yield
         finally:
@@ -73,6 +84,17 @@ def create_app(settings: Settings | None = None, *, builder=build_runtime) -> Fa
     app = FastAPI(title="HardwareResearch AI · ДЗ4", lifespan=lifespan)
     app.add_middleware(RequestTrace)
     app.include_router(router)
+    app.include_router(auth_router)
+    app.mount("/web", StaticFiles(directory=WEB_ROOT / "assets"), name="web")
+
+    @app.get("/", include_in_schema=False)
+    async def browser_ui() -> FileResponse:
+        """Віддає сторінку агента з політикою доступу лише до локального API."""
+        return FileResponse(
+            WEB_ROOT / "index.html",
+            headers={"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+                     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
+        )
 
     @app.exception_handler(ApiFailure)
     async def api_error(request: Request, error: ApiFailure) -> JSONResponse:

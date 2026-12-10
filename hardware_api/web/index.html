@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HardwareResearch AI</title>
+  <link rel="stylesheet" href="/web/styles.css">
+  <script type="module" src="/web/app.js"></script>
+</head>
+<body>
+  <main class="workspace">
+    <header class="workspace-header">
+      <span class="brand-mark" aria-hidden="true">HR</span>
+      <h1>HardwareResearch AI</h1>
+    </header>
+
+    <form id="login-form" class="login" method="post" hidden>
+      <h2>Вхід до агента</h2>
+      <label for="username">Логін</label>
+      <input id="username" autocomplete="username" maxlength="80" required>
+      <label for="password">Пароль</label>
+      <input id="password" type="password" autocomplete="current-password" maxlength="256" required>
+      <p id="login-status" class="notice" role="alert"></p>
+      <button id="login-submit" class="primary" type="submit">Увійти</button>
+    </form>
+
+    <form id="agent-form" method="post" hidden>
+      <div class="connection">
+        <div class="provider-row">
+          <label for="provider">Провайдер</label>
+          <select id="provider" required aria-describedby="cloud-notice"></select>
+          <button id="logout" class="secondary" type="button">Вийти</button>
+        </div>
+        <p id="cloud-notice" hidden>Запит, недавній контекст із цієї вкладки та відібрані уривки буде надіслано зовнішньому провайдеру. Можлива оплата за виклик.</p>
+        <p id="session-status" class="notice" role="alert"></p>
+      </div>
+
+      <section class="conversation" aria-label="Історія запитів">
+        <p id="starter" class="starter">Поставте питання про компоненти, інтерфейси або характеристики з документації.</p>
+        <div id="history" class="history"></div>
+      </section>
+
+      <div class="composer">
+        <label for="question">Запит до документації</label>
+        <div class="composer-row">
+          <input id="question" required maxlength="500" placeholder="Які бездротові інтерфейси підтримує ESP32?">
+          <button id="send" type="submit">Надіслати <span aria-hidden="true">↑</span></button>
+        </div>
+      </div>
+    </form>
+
+    <template id="exchange-template">
+      <div class="exchange">
+        <p class="question"></p>
+        <p class="progress" role="status"></p>
+        <article class="result" hidden>
+          <h2 class="result-title"></h2>
+          <p class="request-duration"><span></span> <time></time></p>
+          <p class="notice" role="alert" hidden></p>
+          <div class="answer" aria-live="polite"></div>
+          <details class="sources" hidden>
+            <summary>Джерела <span class="source-count"></span></summary>
+            <ul class="source-list"></ul>
+          </details>
+          <details class="diagnostics" hidden>
+            <summary>Деталі запиту</summary>
+            <p>Ідентифікатор запиту <code class="trace"></code></p>
+          </details>
+        </article>
+      </div>
+    </template>
+  </main>
+</body>
+</html>

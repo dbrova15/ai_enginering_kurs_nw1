@@ -49,7 +49,8 @@ class Toolbox:
 
     def __init__(self, search, metadata, store: FeedbackStore | None, confirm: Confirmation | None,
                  issued: Callable[[str], None] | None, faults: ToolFaults | None = None, *,
-                 allowed_tools: frozenset[str] | None = None, filter_evidence=None, filter_search=None):
+                 allowed_tools: frozenset[str] | None = None, filter_evidence=None, filter_search=None,
+                 max_search_hits: int | None = None):
         """Приймає вузькі адаптери й окремі довірені callback для згоди та ID."""
         self.search, self.metadata, self.store = search, metadata, store
         self.confirm, self.issued = confirm, issued
@@ -57,6 +58,7 @@ class Toolbox:
         self.allowed_tools = allowed_tools
         self.filter_evidence = filter_evidence
         self.filter_search = filter_search
+        self.max_search_hits = max_search_hits
 
     async def execute(self, call: Call, ctx: ToolContext) -> ToolOutput:
         """Рахує обробку та повтори і повертає лише безпечний протокольний результат."""
@@ -128,7 +130,7 @@ class Toolbox:
             result = SearchResult.model_validate(raw)
             if result.timings is not None:
                 ctx.trace.emit("retrieval", **result.timings.model_dump())
-            hits = [_excerpt(hit, args.query) for hit in self._filtered(result.hits, ctx)]
+            hits = [_excerpt(hit, args.query) for hit in self._filtered(result.hits, ctx)[:self.max_search_hits]]
             return ToolOutput({"status": "ok", "untrusted_hits": [hit.model_dump(exclude_none=True) for hit in hits],
                                "empty": not hits}, tuple(hits))
         result = MetadataResult.model_validate(await self._with_fault(name, self.metadata.get, args))

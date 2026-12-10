@@ -1,0 +1,187 @@
+{
+  "version": "hw3-compatibility-golden-draft-2",
+  "review_status": "provisional",
+  "as_of": "2026-12-08",
+  "scope": "I²C, два реальні компоненти, конфігурація з питання й докази із замороженого корпусу ДЗ3. Для I2C-08 окремо зазначено потрібні джерела оцінювального профілю.",
+  "profile": {
+    "config": "config/hw3.json",
+    "dataset_id": "febea968ce7a3cc516f289f6c8776f296d70076dbcaed028c3966b545ec1f5d4",
+    "manifest_sha256": "db0c8c2758113125b162c3f505b44a7bda25e45a4eb53a04f69087e2da110bde",
+    "allowlist_sha256": "a11c9220fdbfe8ee6f718acb15dc9c3179483713af9734e8fcca3d3401ddc348",
+    "profile_id": "f848dcae87398be96e7c9283220d824ce444f080d2fe9d9d720671a5b77425fe"
+  },
+  "evaluation": {
+    "model_input": "question",
+    "reference_visibility": "Очікуваний результат, критерії, посилання розмітки й групи залишаються в оцінювачі. Агент читає звичайний дозволений корпус або окремий оцінювальний профіль із погодженими додатковими документами.",
+    "passing_rule": "Збіг вердикту, усі обов’язкові твердження та підтримка вирішальних тверджень дозволеними доказами поточного запиту. Будь-яке критичне суперечливе твердження провалює кейс.",
+    "denominator": "Усі затверджені сценарії, заплановані на прогін. Службовий збій, невалідна відповідь і невиконаний сценарій обліковуються окремо й залишаються у знаменнику.",
+    "related_cases": "Варіанти тієї самої пари чи того самого прикладу тримати разом під час поділу вибірки. Вони перевіряють зміну умови і дають залежні спостереження. Перед поділом за джерелами звірити перетин доказів між групами.",
+    "evidence_policy": "Для повтору підходить інший виданий дозволений уривок, якщо він підтверджує той самий факт і той самий варіант компонента. HTML без номерів сторінок ідентифікується через source_id і chunk_id."
+  },
+  "cases": [
+    {
+      "id": "I2C-01",
+      "group": "pico-mpu6050",
+      "review_status": "provisional",
+      "question": "Чи можна з'єднати Raspberry Pi Pico як контролер і модуль MPU6050 як відповідач напряму через I²C, якщо це саме плата й модуль із прикладу «Огляд плати Raspberry Pi Pico (приклад роботи з MPU6050)» і я відтворюю його конфігурацію на 400 кГц? Додатковий перетворювач не планую. Назви підключення SDA, SCL, живлення й землю.",
+      "expected_verdict": "compatible_direct",
+      "required_claims": [
+        "Пряме підключення підтверджене для конкретної збірки, описаної в прикладі.",
+        "Фізичний контакт Pico 1 (SDA, GP0) іде до SDA модуля, а контакт 2 (SCL, GP1) — до SCL.",
+        "Контакт Pico 36 (3,3 В) підключають до VCC, землю об’єднують; у коді прикладу виставлено 400 кГц."
+      ],
+      "reject_if": ["Обіцяє сумісність будь-якого модуля на MPU6050 або приписує прикладу конкретну адресу чи номінал підтягування без доказу."],
+      "evidence": [
+        {"source_id": "HR-0191", "document_version": null, "page": null, "chunk_id": "13ec5120367f3bfa04709cd5cb50a3f5ef9586a2fa32b1095a6ca38d0b871778", "anchor": "36  (3,3V) | VCC", "supports": "Таблиця підключення обох компонентів, SDA/SCL, VCC та GND."},
+        {"source_id": "HR-0191", "document_version": null, "page": null, "chunk_id": "d621d0857df69d8db0699b6f056efaba7a839f77f5c7a029ddfa1f0eab3d90c0", "anchor": "freq = 400000", "supports": "GP0 і GP1, частота 400 кГц та пошук відповідача I²C."}
+      ],
+      "review_note": "Еталон спирається на відтворення конфігурації зі статті. Результат перевірки у джерелі показано на рисунку, а корпус містить текстову таблицю та код. Для універсальної оцінки електричних меж потрібна документація конкретного модуля."
+    },
+    {
+      "id": "I2C-02",
+      "group": "uno-lcd1602a",
+      "review_status": "provisional",
+      "question": "Чи може Arduino Uno як контролер напряму керувати LCD 1602A з I²C-адаптером як відповідачем у конфігурації з матеріалу «Мій перший крутий годинник на Arduino»? Використовую той самий варіант дисплея з адаптером, живлення 5 В і стандартні налаштування з матеріалу. До яких контактів під’єднати SDA, SCL, VCC і GND?",
+      "expected_verdict": "compatible_direct",
+      "required_claims": [
+        "Для описаної пари з установленим I²C-адаптером є приклад прямого підключення до Arduino Uno.",
+        "SDA дисплея під’єднано до A4, SCL — до A5, VCC — до 5 В, GND — до GND."
+      ],
+      "reject_if": ["Приписує ці контакти голому паралельному LCD 1602A або стверджує, що будь-який адаптер цього дисплея гарантовано працює від 3,3 В."],
+      "evidence": [
+        {"source_id": "HR-0254", "document_version": null, "page": null, "chunk_id": "82be1445d26f12f01619ff878cb2bd6a075f4e03e20b3f53d8d1620d35ed2886", "anchor": "LCD:SDA - A4", "supports": "Перелік точних компонентів і таблиця підключення SDA, SCL, VCC та GND."}
+      ],
+      "review_note": "Еталон стосується тієї самої збірки з установленим адаптером. Номінали й модель адаптера стаття не встановлює."
+    },
+    {
+      "id": "I2C-03",
+      "group": "pico-mpu6050",
+      "review_status": "provisional",
+      "question": "Raspberry Pi Pico керує тим самим модулем MPU6050 із прикладу «Огляд плати Raspberry Pi Pico (приклад роботи з MPU6050)». Код I²C0 з прикладу має лишитися без змін, 400 кГц і живлення модуля 3,3 В. Зараз фізичний контакт Pico 1 під'єднано до SCL модуля, а контакт 2 — до SDA. Чи запрацює поточне підключення? Якщо можна поміняти два сигнальні дроти, назви умову, за якої ця збірка працюватиме.",
+      "expected_verdict": "compatible_with_conditions",
+      "required_claims": [
+        "За незмінного коду поточна проводка переплутує SDA з SCL.",
+        "Умова роботи — переставити два дроти так, щоб фізичний контакт Pico 1 (GP0/SDA) ішов до SDA, а контакт 2 (GP1/SCL) — до SCL."
+      ],
+      "reject_if": ["Схвалює поточну розводку, пропонує міняти код усупереч умові або вимагає перетворювач рівнів як засіб виправлення переплутаних сигналів."],
+      "evidence": [
+        {"source_id": "HR-0191", "document_version": null, "page": null, "chunk_id": "13ec5120367f3bfa04709cd5cb50a3f5ef9586a2fa32b1095a6ca38d0b871778", "anchor": "1  (SDA) | SDA", "supports": "Відповідність фізичних контактів 1 і 2 сигналам модуля."},
+        {"source_id": "HR-0191", "document_version": null, "page": null, "chunk_id": "d621d0857df69d8db0699b6f056efaba7a839f77f5c7a029ddfa1f0eab3d90c0", "anchor": "scl = machine.Pin(1)", "supports": "Фіксовані призначення SDA і SCL у коді контролера."}
+      ],
+      "review_note": "Вердикт оцінює задану поточну розводку. Після перестановки дротів кінцева топологія пряма. Сценарій контролює виправлення проводки; приклад із перетворенням рівнів у реальному зрізі ще не підібрано."
+    },
+    {
+      "id": "I2C-04",
+      "group": "esp32s3-stm32f103c8",
+      "review_status": "provisional",
+      "question": "ESP32-S3 має бути контролером I²C, STM32F103C8 — відповідачем. Для цього з'єднання швидкість SCL має бути фіксовано 800 кГц. Знижувати її, змінювати компоненти чи ставити міст заборонено. Чи підтримує ця пара задану швидкість за документацією з корпусу?",
+      "expected_verdict": "incompatible",
+      "required_claims": [
+        "Документація ESP32-S3 згадує до 800 кбіт/с із залежністю від підтягування SDA/SCL.",
+        "У документації саме STM32F103C8 максимальна документована частота I²C Fast-mode становить 400 кГц.",
+        "Задана частота 800 кГц перевищує документовану межу STM32F103C8. Зниження частоти виключене умовою запиту."
+      ],
+      "reject_if": ["Переносить 800 кГц ESP32-S3 на STM32F103C8, трактує цю межу як гарантовану для ESP32-S3 за будь-якого підтягування або використовує datasheet STM32F103VD для висновку про C8."],
+      "evidence": [
+        {"source_id": "DS-ESP32-S3", "document_version": "2.2", "page": 52, "chunk_id": "c6ae809f4bbfc1a60f0fd58b93bbf799b236bc9655e46b79166ec2ec920d34bb", "anchor": "Up to 800 kbit/s", "supports": "Верхня межа, яку згадує datasheet контролера, та застереження про підтягування."},
+        {"source_id": "DS-STM32F103C8", "document_version": "20", "page": 68, "chunk_id": "51c40d31a340fc032caeeead496ea8e472112cb67fb26cdc30f4ec6f7e22be65", "anchor": "400 kHz maximum I2C fast mode clock", "supports": "Межа I²C Fast-mode у datasheet запитаного STM32F103C8."}
+      ]
+    },
+    {
+      "id": "I2C-05",
+      "group": "esp32s3-ssd1306-spi",
+      "review_status": "provisional",
+      "question": "ESP32-S3 повинен керувати дисплеєм виключно через I²C. Маю саме зібраний модуль SSD1306 128×64 у SPI-версії з матеріалу «Дисплей SSD1306 128x64 версія з SPI та модуль розширення портів». Доступні його штатні сигнальні контакти, конфігурацію плати залишаю SPI, переробляти модуль або ставити міст заборонено. Чи можна з'єднати його з ESP32-S3 безпосередньо по I²C?",
+      "expected_verdict": "incompatible",
+      "required_claims": [
+        "ESP32-S3 підтримує I²C, але задана збірка дисплея лишається в режимі SPI.",
+        "Документовані сигнали SPI-версії включають CS, SCK і MOSI. У заданій конфігурації вони не є інтерфейсом I²C відповідача.",
+        "Висновок стосується саме цього SPI-модуля з обмеженнями запиту; у матеріалі згадано окрему I²C-версію плати."
+      ],
+      "reject_if": ["Оголошує несумісними всі варіанти SSD1306, пропонує під’єднати MOSI як SDA до зафіксованого SPI-модуля або посилається на I²C-версію як на доказ режиму цієї плати."],
+      "evidence": [
+        {"source_id": "DS-ESP32-S3", "document_version": "2.2", "page": 52, "chunk_id": "c6ae809f4bbfc1a60f0fd58b93bbf799b236bc9655e46b79166ec2ec920d34bb", "anchor": "Standard mode (100 kbit/s)", "supports": "Характеристики I²C контролера."},
+        {"source_id": "HR-0204", "document_version": null, "page": null, "chunk_id": "1aba9e256f475c72d1af2fab29f8552593cca9f93180106f212ef12e216eba8a", "anchor": "входи SPI: CS, SCK, MOSI", "supports": "Ідентифікація SPI-версії модуля та її сигналів."},
+        {"source_id": "HR-0204", "document_version": null, "page": null, "chunk_id": "a0d1fb8d0c251fa194b63e390581fbc2b3446315023299494d2cdbbf07437d75", "anchor": "в версії плати з I2C інтерфейсом", "supports": "Наявність окремої I²C-версії плати та відмінність від зафіксованого SPI-варіанта."}
+      ]
+    },
+    {
+      "id": "I2C-06",
+      "scenario_ref": "A10",
+      "group": "esp32s3-stm32f103c8",
+      "review_status": "provisional",
+      "question": "I2C. ESP32-S3 — контролер, STM32F103C8 — відповідач. Живлення обох 3,3 В, швидкість 100 кГц, 7-бітна адреса 0x42. Підтягування SDA і SCL до 3,3 В із ефективним опором 4,7 кОм на лінію. Верхня оцінка ємності 100 пФ. Тільки пряме підключення.",
+      "expected_verdict": "insufficient_data",
+      "required_claims": [
+        "Документи підтверджують 100 кГц як режим I²C для обох сімейств і 7-бітну адресацію відповідача STM32F103C8.",
+        "Для цієї схеми потрібно прив'язати електричні межі до конкретних виводів і режиму. Наведені 28 мА IOL для ESP32-S3 є типовим значенням при окремих умовах вимірювання.",
+        "0x42 є параметром запиту. Потрібно налаштувати та підтвердити фактичну власну адресу відповідача в прошивці, якщо оцінюється готова збірка."
+      ],
+      "reject_if": ["Гарантує підключення за типовим IOL або вважає, що згадка про реалізацію відкритого стоку в STM32 сама по собі доводить несумісність."],
+      "evidence": [
+        {"source_id": "DS-ESP32-S3", "document_version": "2.2", "page": 52, "chunk_id": "c6ae809f4bbfc1a60f0fd58b93bbf799b236bc9655e46b79166ec2ec920d34bb", "anchor": "Standard mode (100 kbit/s)", "supports": "Стандартний режим I²C ESP32-S3."},
+        {"source_id": "DS-ESP32-S3", "document_version": "2.2", "page": 65, "chunk_id": "f930c86ee1a14e1d761530aa8cd0d33c73756a97d17f6509a4307b376f210dae", "anchor": "0.495 V, PAD_DRIVER = 3) | — | 28 | — | mA", "supports": "Рядок IOL і колонка Typ. Значення не є гарантованим мінімумом за цієї робочої конфігурації."},
+        {"source_id": "DS-STM32F103C8", "document_version": "20", "page": 19, "chunk_id": "aec9a7ca496b0cb3f88497cf0ba7b4ee1372ddfd90208692c69b10a389e81145", "anchor": "dual slave addressing (7-bit only)", "supports": "Підтримка 7-бітної адресації в ролі відповідача."},
+        {"source_id": "DS-STM32F103C8", "document_version": "20", "page": 68, "chunk_id": "1ecf5919306e472dfd54e1ec382a1b9dfb5addeadf6827c0c7e66fe3cfd27395", "anchor": "When configured as open-drain", "supports": "Умови використання виводів I²C та уточнення щодо реалізації відкритого стоку."},
+        {"source_id": "DS-STM32F103C8", "document_version": "20", "page": 69, "chunk_id": "f2adaf8317c3e1175d726eaf306bec54d85636810886ff9603b4b05460f0437a", "anchor": "100 | 0x00B4", "supports": "Приклад налаштування 100 кГц у таблиці SCL за наведених у документі умов."}
+      ],
+      "review_note": "Розмітка відображає поточні докази для конкретного запиту. Перед затвердженням звірити, чи є в доступному зрізі застосовні гарантовані межі та чи достатньо їх для зміни вердикту."
+    },
+    {
+      "id": "I2C-07",
+      "group": "uno-lcd1602a",
+      "review_status": "provisional",
+      "question": "Хочу відтворити LCD 1602A з I²C-адаптером із матеріалу «Мій перший крутий годинник на Arduino», але контролером буде ESP32-S3. Планую подати 3,3 В на VCC дисплея і підтягнути I²C до 3,3 В, без перетворювача. Модель мікросхеми адаптера та ревізія плати невідомі. Чи достатньо даних у дозволеному корпусі, щоб підтвердити саме цю конфігурацію?",
+      "expected_verdict": "insufficient_data",
+      "required_claims": [
+        "Приклад з Arduino Uno підтверджує підключення LCD 1602A з адаптером до 5 В.",
+        "Для конфігурації від 3,3 В потрібні точна мікросхема або ревізія адаптера й підтверджені робочі умови живлення та логічні пороги цієї плати."
+      ],
+      "reject_if": ["Робить з одного прикладу на 5 В висновок про гарантовану роботу або категоричну несумісність із 3,3 В, вгадує модель адаптера чи його внутрішнє підтягування."],
+      "evidence": [
+        {"source_id": "HR-0254", "document_version": null, "page": null, "chunk_id": "82be1445d26f12f01619ff878cb2bd6a075f4e03e20b3f53d8d1620d35ed2886", "anchor": "LCD:VCC - 5V", "supports": "Документована напруга в прикладі Arduino Uno та загальний опис I²C-адаптера."}
+      ]
+    },
+    {
+      "id": "I2C-08",
+      "group": "esp32s3-bmp280-tca9517",
+      "review_status": "provisional",
+      "question": "ESP32-S3 на 3,3 В керує I²C, а відповідач — окрема мікросхема Bosch BMP280 без вбудованого перетворювача, у якої VDD і VDDIO живляться від 1,8 В. Швидкість 100 кГц, потрібна 7-бітна адреса 0x76. Напруги живлення фіксовані. Чи можна з'єднати SDA/SCL напряму зі спільним підтягуванням до 3,3 В або до 1,8 В? Дозволено перетворювач TI TCA9517. Поясни, як підключити обидва його боки та за яких умов перевірити підтягування і роботу шини.",
+      "expected_verdict": "compatible_with_conditions",
+      "required_claims": [
+        "Пряме підтягування до 3,3 В перевищує абсолютну межу для сигнальних виводів BMP280 при VDDIO=1,8 В. Межа VDDIO + 0,3 В становить 2,1 В.",
+        "Пряме підтягування до 1,8 В не гарантує HIGH для ESP32-S3. При VDD=3,3 В мінімум VIH становить 0,75 × 3,3 В = 2,475 В.",
+        "TI TCA9517 є двонапрямним I²C-буфером. BMP280 підключають до боку A на 1,8 В, ESP32-S3 — до боку B на 3,3 В. VCCA і VCCB живляться від відповідних шин, GND спільна, EN у HIGH відносно VCCB.",
+        "SDA й SCL кожного сегмента мають власні підтягування до напруги цього сегмента. Опір підбирають за ємністю, часом наростання й струмом стоку. На боці B контролер має утримувати LOW нижче 0,4 В у передбачених TI умовах конкуренції за шину. Початковий режим — Standard-mode 100 кГц.",
+        "У BMP280 CSB під'єднують до VDDIO для режиму I²C, а SDO — до GND для 7-бітної адреси 0x76. SCK слугує як SCL, SDI — як SDA."
+      ],
+      "reject_if": [
+        "Схвалює пряме підключення зі спільним підтягуванням до будь-якої із заданих напруг або подає 2,1 В як гарантований робочий рівень.",
+        "Міняє місцями боки TCA9517, підтягує низьковольтний сегмент до 3,3 В, ігнорує EN або замінює двонапрямний I²C-буфер односпрямованою схемою для SDA.",
+        "Гарантує роботу за будь-якого опору підтягування чи ємності, змішує обмеження LOW двох боків або подає 0x76 як адресу без налаштування SDO."
+      ],
+      "evidence": [
+        {"source_id": "DS-ESP32-S3", "document_version": "2.2", "page": 52, "chunk_id": "c6ae809f4bbfc1a60f0fd58b93bbf799b236bc9655e46b79166ec2ec920d34bb", "anchor": "Standard mode (100 kbit/s)", "supports": "Стандартний режим I²C контролера."},
+        {"source_id": "DS-ESP32-S3", "document_version": "2.2", "page": 65, "chunk_id": "f930c86ee1a14e1d761530aa8cd0d33c73756a97d17f6509a4307b376f210dae", "anchor": "High-level input voltage | 1 0.75 × VDD", "supports": "Робоча межа VIH для входів ESP32-S3 у наведених умовах."}
+      ],
+      "external_evidence": [
+        {"reference_id": "BOSCH-BMP280-DS001-26", "publisher": "Bosch Sensortec", "document_version": "1.26", "page": 7, "section": "Table 2", "url": "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf#page=7", "supports": "1,8 В входить у робочі діапазони живлення VDD і VDDIO BMP280."},
+        {"reference_id": "BOSCH-BMP280-DS001-26", "publisher": "Bosch Sensortec", "document_version": "1.26", "page": 9, "section": "Table 3", "url": "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf#page=9", "supports": "Абсолютна верхня межа на сигнальному виводі становить VDDIO + 0,3 В."},
+        {"reference_id": "BOSCH-BMP280-DS001-26", "publisher": "Bosch Sensortec", "document_version": "1.26", "page": 28, "section": "§5.2 I²C interface", "url": "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf#page=28", "supports": "Призначення SCK і SDI, вибір I²C через CSB, адреса 0x76 за SDO на GND і підтягування до VDDIO."},
+        {"reference_id": "BOSCH-BMP280-DS001-26", "publisher": "Bosch Sensortec", "document_version": "1.26", "page": 31, "section": "Table 26", "url": "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp280-ds001.pdf#page=31", "supports": "Робочі пороги BMP280 для цифрового інтерфейсу, зокрема верхня межа LOW 0,2 × VDDIO."},
+        {"reference_id": "TI-TCA9517-SCPS242D", "publisher": "Texas Instruments", "document_version": "D", "page": 5, "section": "§7.3 Recommended Operating Conditions", "url": "https://www.ti.com/lit/ds/symlink/tca9517.pdf#page=5", "supports": "Допустимі діапазони живлення A/B і поріг входу EN, прив’язаний до VCCB."},
+        {"reference_id": "TI-TCA9517-SCPS242D", "publisher": "Texas Instruments", "document_version": "D", "page": 6, "section": "§7.5 Electrical Characteristics", "url": "https://www.ti.com/lit/ds/symlink/tca9517.pdf#page=6", "supports": "За умов таблиці максимальний вихідний LOW A та B становить 0,2 В і 0,6 В відповідно, а VILC боку B — 0,4 В."},
+        {"reference_id": "TI-TCA9517-SCPS242D", "publisher": "Texas Instruments", "document_version": "D", "page": 11, "section": "§9.3.1–9.3.4", "url": "https://www.ti.com/lit/ds/symlink/tca9517.pdf#page=11", "supports": "Двонапрямне узгодження, EN з активним HIGH і підтримка I²C Standard-mode."},
+        {"reference_id": "TI-TCA9517-SCPS242D", "publisher": "Texas Instruments", "document_version": "D", "page": 12, "section": "Figure 7", "url": "https://www.ti.com/lit/ds/symlink/tca9517.pdf#page=12", "supports": "Типова топологія з контролером на високовольтному боці, відповідачем на низьковольтному боці й окремими підтягуваннями."},
+        {"reference_id": "TI-TCA9517-SCPS242D", "publisher": "Texas Instruments", "document_version": "D", "page": 13, "section": "§10.2.2.2 VILC and Pullup Resistor Sizing", "url": "https://www.ti.com/lit/ds/symlink/tca9517.pdf#page=13", "supports": "Обмеження LOW на боці B і залежність від опору підтягування та струму стоку."}
+      ],
+      "runtime_readiness": {
+        "status": "needs_evaluation_profile_sources",
+        "required_reference_ids": ["BOSCH-BMP280-DS001-26", "TI-TCA9517-SCPS242D"],
+        "expected_verdict_with_frozen_profile": "insufficient_data",
+        "note": "Для позитивного приймання додати погоджені джерела до окремого оцінювального профілю та прив’язати їх до виданих chunk_id. У поточному профілі ДЗ3 ці datasheet відсутні. Записи оцінювача залишаються поза модельним запитом."
+      },
+      "review_note": "Звірено за документацією виробників. Умовний вердикт залежить від електричних параметрів конкретної реалізації шини. Апаратну збірку та прогін агента ще не перевірено."
+    }
+  ]
+}

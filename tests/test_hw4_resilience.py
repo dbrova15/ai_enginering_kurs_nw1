@@ -79,6 +79,70 @@ class ResilienceTests(Hw4ApiCase):
                 self.assertEqual(status.json()["status"], "interrupted")
             self.assertEqual(len(model.received), 2)
 
+    async def test_second_replica_preserves_running_job_until_owner_finishes(self):
+        """Два API зі спільним Redis бачать running і той самий фінальний результат."""
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        class RunningModel(LocalModel):
+            """Залишає задачу активною під час опитування з іншої копії API."""
+
+            async def decide(self, *args):
+                """Чекає опитування другої копії перед відповіддю моделі."""
+                entered.set()
+                await finish.wait()
+                return await super().decide(*args)
+
+        async with self.client(model=RunningModel()) as (worker, first, model):
+            async with self.client(settings=first.settings) as (poller, second, idle_model):
+                self.assertNotEqual(first.jobs.generation, second.jobs.generation)
+                work = asyncio.create_task(worker.post("/jobs", json={"question": "Параметри ESP32"}))
+                try:
+                    await asyncio.wait_for(entered.wait(), 3)
+                    job_id, = first.jobs.pending
+                    url = f"/jobs/{job_id}"
+                    active = await poller.get(url)
+                    self.assertEqual(active.status_code, 200)
+                    self.assertEqual(active.json()["status"], "running")
+                finally:
+                    finish.set()
+                    accepted = await asyncio.wait_for(work, 3)
+                self.assertEqual(accepted.status_code, 202)
+                self.assertEqual(accepted.json()["status_url"], url)
+                from_worker = (await worker.get(url)).json()
+                self.assertEqual((await poller.get(url)).json(), from_worker)
+                self.assertEqual(from_worker["status"], "succeeded")
+                self.assertEqual(from_worker["result"]["answer"]["status"], "answer")
+                self.assertEqual(len(model.received), 2)
+                self.assertEqual(idle_model.received, [])
+
+    async def test_job_lease_renews_then_rejects_late_completion_after_expiry(self):
+        """Перевіряє queued на другій копії, поновлення й заборону запису після спливу."""
+        with patch("hardware_api.jobs.JOB_LEASE_RENEW_SECONDS", 0.02):
+            async with self.client() as (_, worker, _):
+                async with self.client(settings=worker.settings) as (poller, _, _):
+                    queued = await worker.jobs.create(worker.admission.identify(OWNER))
+                    url = f"/jobs/{queued.job_id}"
+                    self.assertEqual((await poller.get(url)).json()["status"], "queued")
+                    lease_key = worker.jobs._lease_key(queued.job_id)
+                    self.assertTrue(await worker.redis.pexpire(lease_key, 5_000))
+                    running = await worker.jobs.transition(queued, "running")
+                    self.assertIsNotNone(running)
+                    self.assertGreater(await worker.redis.pttl(lease_key), 5_000)
+                    self.assertTrue(await worker.redis.pexpire(lease_key, 5_000))
+
+                    async def wait_for_renewal():
+                        """Чекає, доки Redis підтвердить подовження скороченого TTL."""
+                        while await worker.redis.pttl(lease_key) <= 5_000:
+                            await asyncio.sleep(0.01)
+
+                    await asyncio.wait_for(wait_for_renewal(), 3)
+                    self.assertTrue(await worker.redis.pexpire(lease_key, 0))
+                    self.assertIsNone(await worker.jobs.transition(running, "succeeded"))
+                    for _ in range(2):
+                        result = (await poller.get(url)).json()
+                        self.assertEqual(result["status"], "interrupted")
+                        self.assertIsNone(result["result"])
+
     async def test_full_query_queue_rejects_without_spending_tokens(self):
         """Зайнятий виконавець і нульова черга дають контрольований 503."""
         entered, release = asyncio.Event(), asyncio.Event()

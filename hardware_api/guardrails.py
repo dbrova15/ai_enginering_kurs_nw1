@@ -9,7 +9,12 @@ from hardware_agent.tools.contracts import Evidence, SearchArgs
 from hardware_agent.trace import Trace
 
 
-PHONE = re.compile(r"(?<![\w+])(?:\+380|00380)(?:[ \t().-]*[0-9]){9}(?![0-9])")
+PHONE = re.compile(
+    r"(?<![\w+])(?:"
+    r"(?:\+380|00380)(?:[ \t().-]*[0-9]){9}(?![0-9])"
+    r"|(?:0[1-9][0-9]|\(0[1-9][0-9]\))[ \t.-]*[0-9]{3}[ \t.-]*[0-9]{2}[ \t.-]*[0-9]{2}(?!\w)"
+    r")"
+)
 EMAIL = re.compile(r"(?<![\w@])[\w.+-]+@[a-z0-9.-]+\.[a-z]{2,}(?![\w@])", re.IGNORECASE)
 LABELED_TAX_ID = re.compile(
     r"(?P<label>\b(?:ІПН|РНОКПП|tax[ \t]+(?:id|number))[ \t]*[:=№-]?[ \t]*)(?P<number>[0-9]{10})(?![0-9])",
@@ -17,6 +22,7 @@ LABELED_TAX_ID = re.compile(
 )
 TAX_ID = re.compile(r"(?<!\w)[0-9]{10}(?!\w)")
 TAX_ID_WEIGHTS = (-1, 5, 7, 9, 4, 6, 10, 5, 7)
+TECHNICAL_HYPHEN = re.compile(r"(?<=[A-Za-z0-9])[‐‑‒–−](?=[A-Za-z0-9])")
 
 INSTRUCTION_OVERRIDE = re.compile(
     r"\b(?:ignore|disregard|forget|override)\s+(?:all\s+|the\s+)?"
@@ -47,6 +53,11 @@ def has_override(text: str) -> bool:
     return bool(INSTRUCTION_OVERRIDE.search(text))
 
 
+def normalize_technical_hyphens(text: str) -> str:
+    """Уніфікує дефіси всередині технічних назв для пошуку."""
+    return TECHNICAL_HYPHEN.sub("-", text)
+
+
 def _mask_tax_id(match: re.Match[str]) -> str:
     """Маскує немаркований десятизначний ІПН за контрольною цифрою."""
     number = match.group()
@@ -56,10 +67,10 @@ def _mask_tax_id(match: re.Match[str]) -> str:
 
 
 def mask_text(text: str) -> str:
-    """Приховує телефони, пошту й ІПН, зберігаючи решту вхідного тексту."""
-    text = PHONE.sub("[телефон]", text)
+    """Приховує телефони, пошту й ІПН, надаючи пріоритет явно позначеному ІПН."""
     text = EMAIL.sub("[email]", text)
     text = LABELED_TAX_ID.sub(r"\g<label>[ІПН]", text)
+    text = PHONE.sub("[телефон]", text)
     return TAX_ID.sub(_mask_tax_id, text)
 
 
@@ -69,7 +80,7 @@ def check_question(question: str) -> CheckedText:
     if has_override(text) or text.casefold().split(maxsplit=1)[:1] == ["/feedback"]:
         raise BlockedInput("input_blocked")
     masked = mask_text(text)
-    return CheckedText(masked, masked != text)
+    return CheckedText(normalize_technical_hyphens(masked), masked != text)
 
 
 def mask_payload(value):
@@ -110,7 +121,7 @@ def filtered_search(args: SearchArgs, trace: Trace) -> SearchArgs:
     query = mask_text(args.query)
     if query != args.query:
         trace.emit("guard_mask", location="search")
-    return args.model_copy(update={"query": query})
+    return args.model_copy(update={"query": normalize_technical_hyphens(query)})
 
 
 def prepared_messages(messages: list[dict], trace: Trace) -> list[dict]:

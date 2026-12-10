@@ -3,6 +3,7 @@
 import json
 import logging
 from collections import Counter, deque
+from collections.abc import Callable
 from time import monotonic
 
 from hardware_agent.trace import Trace
@@ -17,16 +18,18 @@ SAFE_FIELDS = frozenset({
     "embedding_calls", "finish_reason", "input_tokens", "location", "model_attempts", "name", "output_tokens",
     "queue_depth", "rate_used", "reason", "rerank_candidates", "rerank_ms", "search_ms", "status", "step",
     "steps", "tokens", "tokens_charged", "tokens_reported", "ttft_ms", "usage", "usage_unknown", "wait_ms",
+    "provider", "requested_model", "actual_model", "history_count",
 })
 
 
 class Observability:
     """Збирає обмежені агрегати, журнал запитів і спрацювання алерту."""
 
-    def __init__(self, *, clock=monotonic, log=logger):
-        """Ініціалізує лічильники, огляд затримок і вікно помилок провайдера."""
+    def __init__(self, *, clock=monotonic, log=logger, notify: Callable[[dict], None] | None = None):
+        """Ініціалізує метрики, вікно помилок і необов’язковий канал алерту."""
         self.clock = clock
         self.log = log
+        self.notify = notify
         self.counts = Counter()
         self.latencies = deque(maxlen=2048)
         self.job_latencies = deque(maxlen=2048)
@@ -69,7 +72,9 @@ class Observability:
                 known_tokens = event.get("tokens_reported", known_tokens)
         self.counts["model_tokens_reported"] += known_tokens
         payload = {"kind": "hw4_trace", "trace_id": trace.run_id, "outcome": outcome, "source": source,
-                   "duration_ms": duration_ms, "external_cost_usd": 0.0,
+                   "duration_ms": duration_ms,
+                   "external_cost_usd": (None if trace.versions.get("provider", "ollama") != "ollama"
+                                         and not any(event["event"] == "cache_hit" for event in events) else 0.0),
                    "usage_tokens_reported": known_tokens, "events": events}
         self.log.info("%s", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         if outcome == "provider_unavailable":
@@ -92,7 +97,7 @@ class Observability:
                                "budget_tokens_charged": self.counts["budget_tokens_charged"]}}
 
     def _handle_failure(self, trace_id: str) -> None:
-        """Записує один алерт за вікно, коли досягнуто порога остаточних збоїв."""
+        """Записує алерт і планує доставку раз на вікно після досягнення порога."""
         now = self.clock()
         while self.failures and self.failures[0] < now - ALERT_WINDOW_SECONDS:
             self.failures.popleft()
@@ -102,8 +107,10 @@ class Observability:
         self.last_alert = now
         alert = {"kind": "hw4_alert", "code": "provider_unavailable", "failures": len(self.failures),
                  "window_seconds": ALERT_WINDOW_SECONDS, "trace_id": trace_id,
-                 "operator_action": "Перевірити доступність Ollama й останні trace провайдера."}
+                 "operator_action": "Перевірити доступність провайдера й останні trace."}
         self.log.warning("%s", json.dumps(alert, ensure_ascii=False, separators=(",", ":")))
+        if self.notify is not None:
+            self.notify(alert)
 
 
 def _latency_summary(latencies: deque) -> dict:
@@ -120,4 +127,5 @@ def _safe_event(event: dict) -> dict:
             **{key: value for key, value in event.items() if key in SAFE_FIELDS
                and (value is None or isinstance(value, (int, float, bool))
                     or isinstance(value, str) and value.isascii() and len(value) <= 64
-                    and all(char.isalnum() or char in "_-." for char in value))}}
+                    and all(char.isalnum() or char in ("_-./:" if key in {"requested_model", "actual_model"}
+                                                      else "_-.") for char in value))}}

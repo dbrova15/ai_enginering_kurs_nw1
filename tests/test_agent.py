@@ -254,6 +254,21 @@ class AgentAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(result.error, result.retryable) for result in decisions],
                          [("empty_model_response", True), ("truncated_model_response", False)])
 
+    async def test_model_sends_structured_format_only_when_requested(self):
+        """Додає JSON Schema до цього виклику й зберігає попереднє тіло звичайного запиту."""
+        model = LocalModel("qwen3:8b", 11434)
+        response = SimpleNamespace(choices=[], usage=None, model=model.name)
+        create = AsyncMock(return_value=response)
+        schema = {"type": "json_schema", "json_schema": {"name": "Test", "schema": {"type": "object"}}}
+        try:
+            with patch.object(model.client.chat.completions, "create", create):
+                await model.decide([], [], 1, 32)
+                await model.decide([], [], 1, 32, response_schema=schema)
+        finally:
+            await model.close()
+        self.assertNotIn("response_format", create.await_args_list[0].kwargs)
+        self.assertEqual(create.await_args_list[1].kwargs["response_format"], schema)
+
     async def test_model_retry_after_feedback_keeps_one_write(self):
         """Повтор моделі після commit зберігає результат інструмента й одну квитанцію."""
         reply_id = uuid4().hex
